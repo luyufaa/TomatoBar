@@ -176,10 +176,16 @@ private struct SecondaryHabitStatusBar: View {
     private func content(now: Date) -> some View {
         HStack(spacing: 6) {
             // Eye Rest Status Pill
+            let isLongEyeRest = habitScheduler.eyeRestEnabled && (
+                habitScheduler.isEyeRestOverlayActive
+                    ? habitScheduler.activeEyeRestBreakKind == .longBreak
+                    : habitScheduler.nextEyeRestBreakKind == .longBreak
+            )
+
             HStack(spacing: 5) {
-                Image(systemName: "eye")
+                Image(systemName: isLongEyeRest ? "eye.circle" : "eye")
                     .font(.caption)
-                    .foregroundStyle(.teal)
+                    .foregroundStyle(isLongEyeRest ? .indigo : .teal)
                 Text(habitScheduler.eyeRestStatusText(now: now, pomodoroPhase: coordinator.phase))
                     .font(.caption.monospacedDigit())
                     .lineLimit(1)
@@ -192,7 +198,7 @@ private struct SecondaryHabitStatusBar: View {
                         .font(.system(size: 9))
                 }
                 .buttonStyle(.borderless)
-                .help("Start eye rest overlay now")
+                .help("Start \(habitScheduler.nextEyeRestBreakKind.displayName.lowercased()) now")
                 .disabled(habitScheduler.isEyeRestOverlayActive)
             }
             .padding(.horizontal, 8)
@@ -338,7 +344,7 @@ private struct HabitsTab: View {
                     }
 
                     HStack(spacing: 4) {
-                        Text("Duration:")
+                        Text("Short break:")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         Text("\(habitScheduler.eyeRestDurationSeconds)s")
@@ -369,9 +375,75 @@ private struct HabitsTab: View {
                         Spacer()
                         Button("Preview") {
                             TBStatusItem.shared.closePopover(nil)
-                            habitScheduler.triggerEyeRestNow()
+                            habitScheduler.triggerEyeRestNow(kind: .shortBreak)
                         }
                         .controlSize(.mini)
+                    }
+
+                    Stepper(
+                        value: Binding(
+                            get: { habitScheduler.eyeRestLongBreakDurationMinutes },
+                            set: { habitScheduler.setDefaultEyeRestLongBreakDuration(minutes: $0) }
+                        ),
+                        in: HabitReminderScheduler.eyeRestLongBreakDurationBoundsMinutes
+                    ) {
+                        HStack {
+                            Text("Long break")
+                                .font(.caption)
+                            Spacer()
+                            Text("\(habitScheduler.eyeRestLongBreakDurationMinutes) min")
+                                .font(.caption.monospacedDigit())
+                        }
+                    }
+
+                    HStack(spacing: 4) {
+                        Text("Presets:")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        ForEach(HabitReminderScheduler.eyeRestLongBreakDurationPresetsMinutes, id: \.self) { preset in
+                            Button("\(preset)m") {
+                                habitScheduler.setDefaultEyeRestLongBreakDuration(minutes: preset)
+                            }
+                            .controlSize(.mini)
+                            .buttonStyle(.bordered)
+                            .tint(habitScheduler.eyeRestLongBreakDurationMinutes == preset ? .indigo : .secondary)
+                        }
+                        Spacer()
+                        Button("Preview") {
+                            TBStatusItem.shared.closePopover(nil)
+                            habitScheduler.triggerEyeRestNow(kind: .longBreak)
+                        }
+                        .controlSize(.mini)
+                    }
+
+                    Stepper(
+                        value: Binding(
+                            get: { habitScheduler.eyeRestIntervalsInSet },
+                            set: { habitScheduler.updateEyeRestIntervalsInSet($0) }
+                        ),
+                        in: HabitReminderScheduler.eyeRestIntervalsInSetBounds
+                    ) {
+                        HStack {
+                            Text("Intervals in set")
+                                .font(.caption)
+                            Spacer()
+                            Text("\(habitScheduler.eyeRestIntervalsInSet)")
+                                .font(.caption.monospacedDigit())
+                        }
+                    }
+
+                    HStack {
+                        Text(
+                            "Next: \(habitScheduler.nextEyeRestBreakKind.shortLabel) (\(habitScheduler.eyeRestCycleIndex)/\(max(1, habitScheduler.eyeRestIntervalsInSet)))"
+                        )
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Reset Set") {
+                            habitScheduler.resetEyeRestCycle()
+                        }
+                        .controlSize(.mini)
+                        .disabled(habitScheduler.consecutiveEyeRestIntervals == 0)
                     }
 
                     Text("Suppressed during Pomodoro breaks & final 2 min of focus.")
@@ -646,7 +718,7 @@ private struct GeneralSettingsTab: View {
 
             Divider()
 
-            Text("URL scheme commands: tomatobar://startstop, tomatobar://eyerest, tomatobar://drink, tomatobar://stats")
+            Text("URL scheme commands: tomatobar://startstop, tomatobar://eyerest[/short|/long], tomatobar://drink, tomatobar://stats")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
         }

@@ -470,7 +470,15 @@ final class SessionCoordinator: ObservableObject {
         case "skipbreak":
             skipBreak()
         case "eyerest":
-            habitScheduler.triggerEyeRestNow()
+            let subcommand = url.pathComponents.dropFirst().first?.lowercased()
+            switch subcommand {
+            case "short":
+                habitScheduler.triggerEyeRestNow(kind: .shortBreak)
+            case "long":
+                habitScheduler.triggerEyeRestNow(kind: .longBreak)
+            default:
+                habitScheduler.triggerEyeRestNow()
+            }
         case "drink":
             habitScheduler.logWaterDrink()
         case "stats":

@@ -224,17 +224,43 @@ struct EyeRestOverlayView: View {
     @ObservedObject var habitScheduler: HabitReminderScheduler
     let isPrimaryScreen: Bool
 
+    private var isLongBreak: Bool {
+        habitScheduler.activeEyeRestBreakKind == .longBreak
+    }
+
+    private var accentColor: Color {
+        isLongBreak ? .indigo : .teal
+    }
+
+    private var backgroundGradientColors: [Color] {
+        if isLongBreak {
+            return [
+                Color(red: 0.06, green: 0.06, blue: 0.15).opacity(0.86),
+                Color(red: 0.08, green: 0.10, blue: 0.20).opacity(0.90),
+                Color(red: 0.04, green: 0.05, blue: 0.11).opacity(0.93),
+            ]
+        }
+        return [
+            Color(red: 0.05, green: 0.08, blue: 0.13).opacity(0.84),
+            Color(red: 0.07, green: 0.13, blue: 0.16).opacity(0.88),
+            Color(red: 0.04, green: 0.06, blue: 0.10).opacity(0.92),
+        ]
+    }
+
+    private var ringGradientColors: [Color] {
+        if isLongBreak {
+            return [Color.indigo, Color.blue, Color.cyan, Color.indigo]
+        }
+        return [Color.teal, Color.mint, Color.cyan, Color.teal]
+    }
+
     var body: some View {
         ZStack {
             VisualEffectBackground()
                 .ignoresSafeArea()
 
             LinearGradient(
-                colors: [
-                    Color(red: 0.05, green: 0.08, blue: 0.13).opacity(0.84),
-                    Color(red: 0.07, green: 0.13, blue: 0.16).opacity(0.88),
-                    Color(red: 0.04, green: 0.06, blue: 0.10).opacity(0.92),
-                ],
+                colors: backgroundGradientColors,
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )
@@ -242,18 +268,33 @@ struct EyeRestOverlayView: View {
 
             VStack(spacing: 28) {
                 VStack(spacing: 8) {
-                    Image(systemName: "eye")
+                    Image(systemName: isLongBreak ? "eye.circle" : "eye")
                         .font(.system(size: 28, weight: .light))
-                        .foregroundStyle(Color.teal.opacity(0.9))
+                        .foregroundStyle(accentColor.opacity(0.92))
 
-                    Text("Rest Your Eyes")
+                    Text("\(habitScheduler.activeEyeRestBreakKind.displayName) · \(habitScheduler.activeEyeRestCycleIndex)/\(max(1, habitScheduler.eyeRestIntervalsInSet))")
+                        .font(.system(size: 12, weight: .medium).monospacedDigit())
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(accentColor.opacity(0.24), in: Capsule())
+                        .overlay(
+                            Capsule()
+                                .stroke(accentColor.opacity(0.55), lineWidth: 1)
+                        )
+                        .foregroundStyle(.white.opacity(0.88))
+
+                    Text(isLongBreak ? "Long Eye Break" : "Rest Your Eyes")
                         .font(.system(size: 34, weight: .semibold, design: .rounded))
                         .foregroundStyle(.white)
 
-                    Text("Look at something 20 feet away · Relax your shoulders and blink slowly")
-                        .font(.system(size: 15, weight: .regular))
-                        .foregroundStyle(.white.opacity(0.72))
-                        .multilineTextAlignment(.center)
+                    Text(
+                        isLongBreak
+                            ? "Step away from the screen · Stretch, walk around, and let your eyes recover"
+                            : "Look at something 20 feet away · Relax your shoulders and blink slowly"
+                    )
+                    .font(.system(size: 15, weight: .regular))
+                    .foregroundStyle(.white.opacity(0.72))
+                    .multilineTextAlignment(.center)
                 }
 
                 // Breathing Countdown Ring
@@ -266,7 +307,7 @@ struct EyeRestOverlayView: View {
                         .trim(from: 0, to: CGFloat(max(0.02, 1.0 - habitScheduler.activeEyeRestProgress)))
                         .stroke(
                             AngularGradient(
-                                colors: [Color.teal, Color.mint, Color.cyan, Color.teal],
+                                colors: ringGradientColors,
                                 center: .center
                             ),
                             style: StrokeStyle(lineWidth: 10, lineCap: .round)
@@ -288,24 +329,47 @@ struct EyeRestOverlayView: View {
                     }
                 }
 
-                // Live Duration Adjustment Controls (-10s / +10s & Presets)
+                // Live Duration Adjustment Controls
                 VStack(spacing: 12) {
-                    HStack(spacing: 10) {
-                        OverlayPillButton(title: "-10s", systemImage: "minus") {
-                            habitScheduler.adjustActiveEyeRest(by: -10)
-                        }
+                    if isLongBreak {
+                        HStack(spacing: 10) {
+                            OverlayPillButton(title: "-1m", systemImage: "minus", highlightColor: accentColor) {
+                                habitScheduler.adjustActiveEyeRest(by: -60)
+                            }
 
-                        ForEach(HabitReminderScheduler.eyeRestDurationPresets, id: \.self) { preset in
-                            OverlayPillButton(
-                                title: "\(preset)s",
-                                isHighlighted: habitScheduler.eyeRestDurationSeconds == preset
-                            ) {
-                                habitScheduler.setActiveEyeRestPreset(seconds: preset)
+                            ForEach(HabitReminderScheduler.eyeRestLongBreakDurationPresetsMinutes, id: \.self) { preset in
+                                OverlayPillButton(
+                                    title: "\(preset)m",
+                                    isHighlighted: habitScheduler.eyeRestLongBreakDurationMinutes == preset,
+                                    highlightColor: accentColor
+                                ) {
+                                    habitScheduler.setActiveEyeRestLongPreset(minutes: preset)
+                                }
+                            }
+
+                            OverlayPillButton(title: "+1m", systemImage: "plus", highlightColor: accentColor) {
+                                habitScheduler.adjustActiveEyeRest(by: 60)
                             }
                         }
+                    } else {
+                        HStack(spacing: 10) {
+                            OverlayPillButton(title: "-10s", systemImage: "minus", highlightColor: accentColor) {
+                                habitScheduler.adjustActiveEyeRest(by: -10)
+                            }
 
-                        OverlayPillButton(title: "+10s", systemImage: "plus") {
-                            habitScheduler.adjustActiveEyeRest(by: 10)
+                            ForEach(HabitReminderScheduler.eyeRestDurationPresets, id: \.self) { preset in
+                                OverlayPillButton(
+                                    title: "\(preset)s",
+                                    isHighlighted: habitScheduler.eyeRestDurationSeconds == preset,
+                                    highlightColor: accentColor
+                                ) {
+                                    habitScheduler.setActiveEyeRestPreset(seconds: preset)
+                                }
+                            }
+
+                            OverlayPillButton(title: "+10s", systemImage: "plus", highlightColor: accentColor) {
+                                habitScheduler.adjustActiveEyeRest(by: 10)
+                            }
                         }
                     }
 
@@ -377,6 +441,7 @@ private struct OverlayPillButton: View {
     let title: String
     var systemImage: String?
     var isHighlighted: Bool = false
+    var highlightColor: Color = .teal
     let action: () -> Void
 
     var body: some View {
@@ -392,12 +457,12 @@ private struct OverlayPillButton: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
             .background(
-                isHighlighted ? Color.teal.opacity(0.35) : Color.white.opacity(0.10),
+                isHighlighted ? highlightColor.opacity(0.35) : Color.white.opacity(0.10),
                 in: Capsule()
             )
             .overlay(
                 Capsule()
-                    .stroke(isHighlighted ? Color.teal.opacity(0.8) : Color.white.opacity(0.18), lineWidth: 1)
+                    .stroke(isHighlighted ? highlightColor.opacity(0.8) : Color.white.opacity(0.18), lineWidth: 1)
             )
             .foregroundStyle(.white.opacity(0.92))
         }

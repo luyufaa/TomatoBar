@@ -1,17 +1,45 @@
 import Foundation
 import SwiftUI
 
+enum EyeRestBreakKind: String, Codable, Equatable {
+    case shortBreak
+    case longBreak
+
+    var displayName: String {
+        switch self {
+        case .shortBreak:
+            return "Short Eye Break"
+        case .longBreak:
+            return "Long Eye Break"
+        }
+    }
+
+    var shortLabel: String {
+        switch self {
+        case .shortBreak:
+            return "Short"
+        case .longBreak:
+            return "Long"
+        }
+    }
+}
+
 @MainActor
 final class HabitReminderScheduler: ObservableObject {
     static let eyeRestMinimumFocusRemainingSeconds: TimeInterval = 120
     static let eyeRestDurationPresets: [Int] = [20, 30, 60]
     static let eyeRestDurationBounds: ClosedRange<Int> = 10 ... 300
+    static let eyeRestLongBreakDurationPresetsMinutes: [Int] = [3, 5, 10]
+    static let eyeRestLongBreakDurationBoundsMinutes: ClosedRange<Int> = 1 ... 30
+    static let eyeRestIntervalsInSetBounds: ClosedRange<Int> = 1 ... 10
 
     // MARK: - Persistent Settings
 
     @AppStorage("eyeRestEnabled") var eyeRestEnabled: Bool = true
     @AppStorage("eyeRestIntervalMinutes") var eyeRestIntervalMinutes: Int = 20
     @AppStorage("eyeRestDurationSeconds") var eyeRestDurationSeconds: Int = 20
+    @AppStorage("eyeRestLongBreakDurationMinutes") var eyeRestLongBreakDurationMinutes: Int = 5
+    @AppStorage("eyeRestIntervalsInSet") var eyeRestIntervalsInSet: Int = 3
     @AppStorage("eyeRestPostponeMinutes") var eyeRestPostponeMinutes: Int = 5
 
     @AppStorage("waterReminderEnabled") var waterReminderEnabled: Bool = true
@@ -27,13 +55,30 @@ final class HabitReminderScheduler: ObservableObject {
     @Published private(set) var nextWaterReminderDate: Date?
 
     @Published private(set) var isEyeRestOverlayActive: Bool = false
+    @Published private(set) var activeEyeRestBreakKind: EyeRestBreakKind = .shortBreak
     @Published private(set) var activeEyeRestDeadline: Date?
     @Published private(set) var activeEyeRestTotalDuration: TimeInterval = 20
     @Published private(set) var activeEyeRestRemaining: TimeInterval = 0
     @Published private(set) var isEyeRestDeferredByPomodoro: Bool = false
+    @Published private(set) var consecutiveEyeRestIntervals: Int = 0
 
     @Published private(set) var isWaterDue: Bool = false
     @Published private(set) var todayWaterCount: Int = 0
+
+    var nextEyeRestBreakKind: EyeRestBreakKind {
+        (consecutiveEyeRestIntervals + 1) >= max(1, eyeRestIntervalsInSet) ? .longBreak : .shortBreak
+    }
+
+    var eyeRestCycleIndex: Int {
+        min(consecutiveEyeRestIntervals + 1, max(1, eyeRestIntervalsInSet))
+    }
+
+    var activeEyeRestCycleIndex: Int {
+        let setSize = max(1, eyeRestIntervalsInSet)
+        return activeEyeRestBreakKind == .longBreak
+            ? setSize
+            : min(consecutiveEyeRestIntervals + 1, setSize)
+    }
 
     // MARK: - Callbacks
 
@@ -109,6 +154,7 @@ final class HabitReminderScheduler: ObservableObject {
         } else if eyeRestEnabled, let due = nextEyeRestDate, now.timeIntervalSince(due) > eyeRestSleepStaleThreshold {
             nextEyeRestDate = now.addingTimeInterval(TimeInterval(eyeRestIntervalMinutes * 60))
             isEyeRestDeferredByPomodoro = false
+            consecutiveEyeRestIntervals = 0
         }
 
         if waterReminderEnabled, let due = nextWaterReminderDate, now.timeIntervalSince(due) > waterSleepStaleThreshold {
@@ -168,6 +214,7 @@ final class HabitReminderScheduler: ObservableObject {
         } else {
             isEyeRestDeferredByPomodoro = false
             nextEyeRestDate = nil
+            consecutiveEyeRestIntervals = 0
             if isEyeRestOverlayActive {
                 dismissActiveEyeRest(rescheduleTo: nil)
             }
@@ -201,6 +248,27 @@ final class HabitReminderScheduler: ObservableObject {
         eyeRestDurationSeconds = updated
     }
 
+    func setDefaultEyeRestLongBreakDuration(minutes: Int) {
+        let updated = max(
+            Self.eyeRestLongBreakDurationBoundsMinutes.lowerBound,
+            min(Self.eyeRestLongBreakDurationBoundsMinutes.upperBound, minutes)
+        )
+        eyeRestLongBreakDurationMinutes = updated
+    }
+
+    func updateEyeRestIntervalsInSet(_ count: Int) {
+        let clamped = max(
+            Self.eyeRestIntervalsInSetBounds.lowerBound,
+            min(Self.eyeRestIntervalsInSetBounds.upperBound, count)
+        )
+        eyeRestIntervalsInSet = clamped
+        consecutiveEyeRestIntervals = min(consecutiveEyeRestIntervals, max(0, clamped - 1))
+    }
+
+    func resetEyeRestCycle() {
+        consecutiveEyeRestIntervals = 0
+    }
+
     func setWaterReminderEnabled(_ enabled: Bool, now: Date = Date()) {
         waterReminderEnabled = enabled
         if enabled {
@@ -225,9 +293,9 @@ final class HabitReminderScheduler: ObservableObject {
 
     // MARK: - Eye Rest Overlay Controls
 
-    func triggerEyeRestNow(now: Date = Date()) {
+    func triggerEyeRestNow(kind: EyeRestBreakKind? = nil, now: Date = Date()) {
         guard !isEyeRestOverlayActive else { return }
-        startEyeRestOverlay(now: now)
+        startEyeRestOverlay(kind: kind ?? nextEyeRestBreakKind, now: now)
     }
 
     func adjustActiveEyeRest(by deltaSeconds: Int, now: Date = Date()) {
@@ -238,7 +306,13 @@ final class HabitReminderScheduler: ObservableObject {
             finishEyeRest(now: now)
             return
         }
-        let maxRemaining = TimeInterval(Self.eyeRestDurationBounds.upperBound)
+        let maxRemaining: TimeInterval
+        switch activeEyeRestBreakKind {
+        case .shortBreak:
+            maxRemaining = TimeInterval(Self.eyeRestDurationBounds.upperBound)
+        case .longBreak:
+            maxRemaining = TimeInterval(Self.eyeRestLongBreakDurationBoundsMinutes.upperBound * 60)
+        }
         let clampedRemaining = min(remaining, maxRemaining)
         activeEyeRestDeadline = now.addingTimeInterval(clampedRemaining)
         activeEyeRestRemaining = clampedRemaining
@@ -260,8 +334,24 @@ final class HabitReminderScheduler: ObservableObject {
         onScheduleChanged?()
     }
 
+    func setActiveEyeRestLongPreset(minutes: Int, now: Date = Date()) {
+        let clamped = max(
+            Self.eyeRestLongBreakDurationBoundsMinutes.lowerBound,
+            min(Self.eyeRestLongBreakDurationBoundsMinutes.upperBound, minutes)
+        )
+        eyeRestLongBreakDurationMinutes = clamped
+        guard isEyeRestOverlayActive else { return }
+        let duration = TimeInterval(clamped * 60)
+        activeEyeRestDeadline = now.addingTimeInterval(duration)
+        activeEyeRestTotalDuration = duration
+        activeEyeRestRemaining = duration
+        onScheduleChanged?()
+    }
+
     func skipEyeRest(now: Date = Date()) {
         guard isEyeRestOverlayActive else { return }
+        let skippedKind = activeEyeRestBreakKind
+        advanceEyeRestCycle(completedKind: skippedKind)
         let next = eyeRestEnabled
             ? now.addingTimeInterval(TimeInterval(eyeRestIntervalMinutes * 60))
             : nil
@@ -319,7 +409,7 @@ final class HabitReminderScheduler: ObservableObject {
     func eyeRestStatusText(now: Date = Date(), pomodoroPhase: SessionPhase) -> String {
         guard eyeRestEnabled else { return "Off" }
         if isEyeRestOverlayActive {
-            return "Resting \(activeEyeRestRemainingString)"
+            return "\(activeEyeRestBreakKind.shortLabel) \(activeEyeRestRemainingString)"
         }
         if pomodoroPhase.isBreak {
             return "Paused (Break)"
@@ -329,7 +419,11 @@ final class HabitReminderScheduler: ObservableObject {
         }
         guard let nextEyeRestDate else { return "Scheduled" }
         let remaining = max(0, nextEyeRestDate.timeIntervalSince(now))
-        return "in \(Self.formatCompactDuration(remaining))"
+        let compact = Self.formatCompactDuration(remaining)
+        if nextEyeRestBreakKind == .longBreak {
+            return "Long · \(compact)"
+        }
+        return "in \(compact) · \(eyeRestCycleIndex)/\(max(1, eyeRestIntervalsInSet))"
     }
 
     func waterStatusText(now: Date = Date()) -> String {
@@ -401,11 +495,12 @@ final class HabitReminderScheduler: ObservableObject {
         if now.timeIntervalSince(dueDate) > eyeRestSleepStaleThreshold {
             nextEyeRestDate = now.addingTimeInterval(TimeInterval(eyeRestIntervalMinutes * 60))
             isEyeRestDeferredByPomodoro = false
+            consecutiveEyeRestIntervals = 0
             return
         }
 
         isEyeRestDeferredByPomodoro = false
-        startEyeRestOverlay(now: now)
+        startEyeRestOverlay(kind: nextEyeRestBreakKind, now: now)
     }
 
     private func reconcileWaterReminder(now: Date) {
@@ -431,10 +526,24 @@ final class HabitReminderScheduler: ObservableObject {
         onWaterReminderDue?()
     }
 
-    private func startEyeRestOverlay(now: Date) {
-        let duration = TimeInterval(
-            max(Self.eyeRestDurationBounds.lowerBound, min(Self.eyeRestDurationBounds.upperBound, eyeRestDurationSeconds))
-        )
+    private func startEyeRestOverlay(kind: EyeRestBreakKind, now: Date) {
+        let duration: TimeInterval
+        switch kind {
+        case .shortBreak:
+            duration = TimeInterval(
+                max(
+                    Self.eyeRestDurationBounds.lowerBound,
+                    min(Self.eyeRestDurationBounds.upperBound, eyeRestDurationSeconds)
+                )
+            )
+        case .longBreak:
+            let clampedMinutes = max(
+                Self.eyeRestLongBreakDurationBoundsMinutes.lowerBound,
+                min(Self.eyeRestLongBreakDurationBoundsMinutes.upperBound, eyeRestLongBreakDurationMinutes)
+            )
+            duration = TimeInterval(clampedMinutes * 60)
+        }
+        activeEyeRestBreakKind = kind
         isEyeRestOverlayActive = true
         isEyeRestDeferredByPomodoro = false
         activeEyeRestTotalDuration = duration
@@ -445,11 +554,23 @@ final class HabitReminderScheduler: ObservableObject {
     }
 
     private func finishEyeRest(now: Date) {
+        let completedKind = activeEyeRestBreakKind
+        advanceEyeRestCycle(completedKind: completedKind)
         let next = eyeRestEnabled
             ? now.addingTimeInterval(TimeInterval(eyeRestIntervalMinutes * 60))
             : nil
         dismissActiveEyeRest(rescheduleTo: next)
         onEyeRestCompleted?()
+    }
+
+    private func advanceEyeRestCycle(completedKind: EyeRestBreakKind) {
+        switch completedKind {
+        case .longBreak:
+            consecutiveEyeRestIntervals = 0
+        case .shortBreak:
+            let maxBeforeLong = max(0, eyeRestIntervalsInSet - 1)
+            consecutiveEyeRestIntervals = min(consecutiveEyeRestIntervals + 1, maxBeforeLong)
+        }
     }
 
     private func dismissActiveEyeRest(rescheduleTo nextDate: Date?) {
