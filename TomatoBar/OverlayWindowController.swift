@@ -1,0 +1,406 @@
+import AppKit
+import SwiftUI
+
+private final class OverlayWindow: NSWindow {
+    var onEscape: (() -> Void)?
+
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { true }
+
+    override func cancelOperation(_ sender: Any?) {
+        onEscape?()
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if event.keyCode == 53 { // Escape
+            onEscape?()
+            return
+        }
+        super.keyDown(with: event)
+    }
+}
+
+@MainActor
+final class OverlayWindowController {
+    private var windows: [OverlayWindow] = []
+    private var localKeyMonitor: Any?
+    private var screenObserver: NSObjectProtocol?
+    private weak var activeCoordinator: SessionCoordinator?
+    private var presentationToken: Int = 0
+    private var isVisible: Bool = false
+
+    func show(coordinator: SessionCoordinator) {
+        activeCoordinator = coordinator
+        presentationToken += 1
+        let token = presentationToken
+
+        tearDownWindows(animated: false, expectedToken: token)
+
+        let screens = NSScreen.screens
+        guard !screens.isEmpty else { return }
+
+        let primaryScreen = NSScreen.main ?? screens.first
+        var createdWindows: [OverlayWindow] = []
+
+        for screen in screens {
+            let window = makeWindow(
+                for: screen,
+                coordinator: coordinator,
+                isPrimary: screen == primaryScreen
+            )
+            window.alphaValue = 0
+            createdWindows.append(window)
+        }
+
+        windows = createdWindows
+        isVisible = true
+        installMonitors()
+
+        NSApp.activate(ignoringOtherApps: true)
+        for window in createdWindows {
+            if window.screen == primaryScreen || createdWindows.count == 1 {
+                window.makeKeyAndOrderFront(nil)
+            } else {
+                window.orderFrontRegardless()
+            }
+        }
+
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.25
+            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            for window in createdWindows {
+                window.animator().alphaValue = 1
+            }
+        }
+    }
+
+    func dismiss() {
+        guard isVisible || !windows.isEmpty else { return }
+        presentationToken += 1
+        let token = presentationToken
+        isVisible = false
+        removeMonitors()
+        tearDownWindows(animated: true, expectedToken: token)
+    }
+
+    func dismissImmediately() {
+        presentationToken += 1
+        let token = presentationToken
+        isVisible = false
+        removeMonitors()
+        tearDownWindows(animated: false, expectedToken: token)
+    }
+
+    // MARK: - Window Construction & Teardown
+
+    private func makeWindow(
+        for screen: NSScreen,
+        coordinator: SessionCoordinator,
+        isPrimary: Bool
+    ) -> OverlayWindow {
+        let window = OverlayWindow(
+            contentRect: screen.frame,
+            styleMask: [.borderless, .fullSizeContentView],
+            backing: .buffered,
+            defer: false,
+            screen: screen
+        )
+        window.setFrame(screen.frame, display: true)
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        window.hasShadow = false
+        window.ignoresMouseEvents = false
+        window.isReleasedWhenClosed = false
+        window.level = .screenSaver
+        window.collectionBehavior = [
+            .canJoinAllSpaces,
+            .fullScreenAuxiliary,
+            .stationary,
+            .ignoresCycle,
+        ]
+        window.onEscape = { [weak coordinator] in
+            coordinator?.habitScheduler.skipEyeRest()
+        }
+
+        let rootView = EyeRestOverlayView(
+            coordinator: coordinator,
+            habitScheduler: coordinator.habitScheduler,
+            isPrimaryScreen: isPrimary
+        )
+        let hostingController = NSHostingController(rootView: rootView)
+        hostingController.view.frame = NSRect(origin: .zero, size: screen.frame.size)
+        hostingController.view.autoresizingMask = [.width, .height]
+        window.contentViewController = hostingController
+        return window
+    }
+
+    private func tearDownWindows(animated: Bool, expectedToken: Int) {
+        let windowsToClose = windows
+        windows.removeAll()
+        guard !windowsToClose.isEmpty else { return }
+
+        if animated {
+            NSAnimationContext.runAnimationGroup({ context in
+                context.duration = 0.18
+                context.timingFunction = CAMediaTimingFunction(name: .easeIn)
+                for window in windowsToClose {
+                    window.animator().alphaValue = 0
+                }
+            }, completionHandler: { [weak self] in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    _ = expectedToken // Closure only closes captured windowsToClose
+                    self.finalizeClose(windowsToClose)
+                }
+            })
+        } else {
+            finalizeClose(windowsToClose)
+        }
+    }
+
+    private func finalizeClose(_ windowsToClose: [OverlayWindow]) {
+        for window in windowsToClose {
+            window.onEscape = nil
+            window.orderOut(nil)
+            window.contentViewController = nil
+            window.close()
+        }
+    }
+
+    // MARK: - Event & Display Monitors
+
+    private func installMonitors() {
+        removeMonitors()
+
+        localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            if event.keyCode == 53 { // Escape
+                self?.activeCoordinator?.habitScheduler.skipEyeRest()
+                return nil
+            }
+            return event
+        }
+
+        screenObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.isVisible, let coordinator = self.activeCoordinator else { return }
+                self.show(coordinator: coordinator)
+            }
+        }
+    }
+
+    private func removeMonitors() {
+        if let localKeyMonitor {
+            NSEvent.removeMonitor(localKeyMonitor)
+            self.localKeyMonitor = nil
+        }
+        if let screenObserver {
+            NotificationCenter.default.removeObserver(screenObserver)
+            self.screenObserver = nil
+        }
+    }
+}
+
+// MARK: - Calm Full-Screen SwiftUI Overlay View
+
+private struct VisualEffectBackground: NSViewRepresentable {
+    func makeNSView(context _: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = .fullScreenUI
+        view.blendingMode = .behindWindow
+        view.state = .active
+        view.appearance = NSAppearance(named: .darkAqua)
+        return view
+    }
+
+    func updateNSView(_: NSVisualEffectView, context _: Context) {}
+}
+
+struct EyeRestOverlayView: View {
+    @ObservedObject var coordinator: SessionCoordinator
+    @ObservedObject var habitScheduler: HabitReminderScheduler
+    let isPrimaryScreen: Bool
+
+    var body: some View {
+        ZStack {
+            VisualEffectBackground()
+                .ignoresSafeArea()
+
+            LinearGradient(
+                colors: [
+                    Color(red: 0.05, green: 0.08, blue: 0.13).opacity(0.84),
+                    Color(red: 0.07, green: 0.13, blue: 0.16).opacity(0.88),
+                    Color(red: 0.04, green: 0.06, blue: 0.10).opacity(0.92),
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+            .ignoresSafeArea()
+
+            VStack(spacing: 28) {
+                VStack(spacing: 8) {
+                    Image(systemName: "eye")
+                        .font(.system(size: 28, weight: .light))
+                        .foregroundStyle(Color.teal.opacity(0.9))
+
+                    Text("Rest Your Eyes")
+                        .font(.system(size: 34, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.white)
+
+                    Text("Look at something 20 feet away · Relax your shoulders and blink slowly")
+                        .font(.system(size: 15, weight: .regular))
+                        .foregroundStyle(.white.opacity(0.72))
+                        .multilineTextAlignment(.center)
+                }
+
+                // Breathing Countdown Ring
+                ZStack {
+                    Circle()
+                        .stroke(Color.white.opacity(0.12), lineWidth: 10)
+                        .frame(width: 210, height: 210)
+
+                    Circle()
+                        .trim(from: 0, to: CGFloat(max(0.02, 1.0 - habitScheduler.activeEyeRestProgress)))
+                        .stroke(
+                            AngularGradient(
+                                colors: [Color.teal, Color.mint, Color.cyan, Color.teal],
+                                center: .center
+                            ),
+                            style: StrokeStyle(lineWidth: 10, lineCap: .round)
+                        )
+                        .rotationEffect(.degrees(-90))
+                        .frame(width: 210, height: 210)
+                        .animation(.easeInOut(duration: 0.35), value: habitScheduler.activeEyeRestProgress)
+
+                    VStack(spacing: 4) {
+                        Text(habitScheduler.activeEyeRestRemainingString)
+                            .font(.system(size: 48, weight: .medium, design: .rounded).monospacedDigit())
+                            .foregroundStyle(.white)
+
+                        if coordinator.phase == .focus && !coordinator.timeLeftString.isEmpty {
+                            Text("Focus · \(coordinator.timeLeftString) left")
+                                .font(.system(size: 12, weight: .medium).monospacedDigit())
+                                .foregroundStyle(.white.opacity(0.55))
+                        }
+                    }
+                }
+
+                // Live Duration Adjustment Controls (-10s / +10s & Presets)
+                VStack(spacing: 12) {
+                    HStack(spacing: 10) {
+                        OverlayPillButton(title: "-10s", systemImage: "minus") {
+                            habitScheduler.adjustActiveEyeRest(by: -10)
+                        }
+
+                        ForEach(HabitReminderScheduler.eyeRestDurationPresets, id: \.self) { preset in
+                            OverlayPillButton(
+                                title: "\(preset)s",
+                                isHighlighted: habitScheduler.eyeRestDurationSeconds == preset
+                            ) {
+                                habitScheduler.setActiveEyeRestPreset(seconds: preset)
+                            }
+                        }
+
+                        OverlayPillButton(title: "+10s", systemImage: "plus") {
+                            habitScheduler.adjustActiveEyeRest(by: 10)
+                        }
+                    }
+
+                    // Primary Dismiss / Postpone Actions
+                    HStack(spacing: 14) {
+                        Button {
+                            habitScheduler.postponeEyeRest()
+                        } label: {
+                            Label("Postpone \(habitScheduler.eyeRestPostponeMinutes)m", systemImage: "clock.arrow.circlepath")
+                                .font(.system(size: 13, weight: .medium))
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 9)
+                                .background(Color.white.opacity(0.12), in: Capsule())
+                                .foregroundStyle(.white.opacity(0.9))
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            habitScheduler.skipEyeRest()
+                        } label: {
+                            Label("Skip (Esc)", systemImage: "forward.end")
+                                .font(.system(size: 13, weight: .medium))
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 9)
+                                .background(Color.white.opacity(0.18), in: Capsule())
+                                .foregroundStyle(.white)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+
+                // Optional Hydration Banner when Water is also due
+                if habitScheduler.isWaterDue {
+                    HStack(spacing: 12) {
+                        Image(systemName: "drop.fill")
+                            .foregroundStyle(.cyan)
+                        Text("Hydration reminder is due")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.88))
+                        Button("Log Drink") {
+                            habitScheduler.logWaterDrink()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.cyan)
+                        .controlSize(.small)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .background(Color.cyan.opacity(0.14), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .stroke(Color.cyan.opacity(0.35), lineWidth: 1)
+                    )
+                }
+
+                if !isPrimaryScreen {
+                    Text("Press Esc on any display to dismiss")
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.42))
+                }
+            }
+            .padding(40)
+            .frame(maxWidth: 560)
+        }
+    }
+}
+
+private struct OverlayPillButton: View {
+    let title: String
+    var systemImage: String?
+    var isHighlighted: Bool = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                if let systemImage {
+                    Image(systemName: systemImage)
+                        .font(.system(size: 10, weight: .semibold))
+                }
+                Text(title)
+                    .font(.system(size: 12, weight: .medium).monospacedDigit())
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(
+                isHighlighted ? Color.teal.opacity(0.35) : Color.white.opacity(0.10),
+                in: Capsule()
+            )
+            .overlay(
+                Capsule()
+                    .stroke(isHighlighted ? Color.teal.opacity(0.8) : Color.white.opacity(0.18), lineWidth: 1)
+            )
+            .foregroundStyle(.white.opacity(0.92))
+        }
+        .buttonStyle(.plain)
+    }
+}

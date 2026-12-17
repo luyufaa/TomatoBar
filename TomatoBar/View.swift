@@ -6,231 +6,650 @@ extension KeyboardShortcuts.Name {
     static let startStopTimer = Self("startStopTimer")
 }
 
-private struct IntervalsView: View {
-    @EnvironmentObject var timer: TBTimer
-    private var minStr = NSLocalizedString("IntervalsView.min", comment: "min")
+// MARK: - Popover Tabs
 
-    var body: some View {
-        VStack {
-            Stepper(value: $timer.workIntervalLength, in: 1 ... 60) {
-                HStack {
-                    Text(NSLocalizedString("IntervalsView.workIntervalLength.label",
-                                           comment: "Work interval label"))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    Text(String.localizedStringWithFormat(minStr, timer.workIntervalLength))
-                }
-            }
-            Stepper(value: $timer.shortRestIntervalLength, in: 1 ... 60) {
-                HStack {
-                    Text(NSLocalizedString("IntervalsView.shortRestIntervalLength.label",
-                                           comment: "Short rest interval label"))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    Text(String.localizedStringWithFormat(minStr, timer.shortRestIntervalLength))
-                }
-            }
-            Stepper(value: $timer.longRestIntervalLength, in: 1 ... 60) {
-                HStack {
-                    Text(NSLocalizedString("IntervalsView.longRestIntervalLength.label",
-                                           comment: "Long rest interval label"))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    Text(String.localizedStringWithFormat(minStr, timer.longRestIntervalLength))
-                }
-            }
-            .help(NSLocalizedString("IntervalsView.longRestIntervalLength.help",
-                                    comment: "Long rest interval hint"))
-            Stepper(value: $timer.workIntervalsInSet, in: 1 ... 10) {
-                HStack {
-                    Text(NSLocalizedString("IntervalsView.workIntervalsInSet.label",
-                                           comment: "Work intervals in a set label"))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    Text("\(timer.workIntervalsInSet)")
-                }
-            }
-            .help(NSLocalizedString("IntervalsView.workIntervalsInSet.help",
-                                    comment: "Work intervals in set hint"))
-            Spacer().frame(minHeight: 0)
-        }
-        .padding(4)
-    }
+private enum PopoverTab: String, CaseIterable, Identifiable {
+    case timer = "Timer"
+    case habits = "Habits"
+    case hooks = "Hooks"
+    case stats = "Stats"
+    case settings = "More"
+
+    var id: String { rawValue }
 }
 
-private struct SettingsView: View {
-    @EnvironmentObject var timer: TBTimer
-    @ObservedObject private var launchAtLogin = LaunchAtLogin.observable
-
-    var body: some View {
-        VStack {
-            KeyboardShortcuts.Recorder(for: .startStopTimer) {
-                Text(NSLocalizedString("SettingsView.shortcut.label",
-                                       comment: "Shortcut label"))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            Toggle(isOn: $timer.stopAfterBreak) {
-                Text(NSLocalizedString("SettingsView.stopAfterBreak.label",
-                                       comment: "Stop after break label"))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }.toggleStyle(.switch)
-            Toggle(isOn: $timer.showTimerInMenuBar) {
-                Text(NSLocalizedString("SettingsView.showTimerInMenuBar.label",
-                                       comment: "Show timer in menu bar label"))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }.toggleStyle(.switch)
-                .onChange(of: timer.showTimerInMenuBar) { _ in
-                    timer.updateTimeLeft()
-                }
-            Toggle(isOn: $launchAtLogin.isEnabled) {
-                Text(NSLocalizedString("SettingsView.launchAtLogin.label",
-                                       comment: "Launch at login label"))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }.toggleStyle(.switch)
-            Spacer().frame(minHeight: 0)
-        }
-        .padding(4)
-    }
-}
-
-private struct VolumeSlider: View {
-    @Binding var volume: Double
-
-    var body: some View {
-        Slider(value: $volume, in: 0...2) {
-            Text(String(format: "%.1f", volume))
-        }.gesture(TapGesture(count: 2).onEnded({
-            volume = 1.0
-        }))
-    }
-}
-
-private struct SoundsView: View {
-    @EnvironmentObject var player: TBPlayer
-
-    private var columns = [
-        GridItem(.flexible()),
-        GridItem(.fixed(110))
-    ]
-
-    var body: some View {
-        LazyVGrid(columns: columns, alignment: .leading, spacing: 4) {
-            Text(NSLocalizedString("SoundsView.isWindupEnabled.label",
-                                   comment: "Windup label"))
-            VolumeSlider(volume: $player.windupVolume)
-            Text(NSLocalizedString("SoundsView.isDingEnabled.label",
-                                   comment: "Ding label"))
-            VolumeSlider(volume: $player.dingVolume)
-            Text(NSLocalizedString("SoundsView.isTickingEnabled.label",
-                                   comment: "Ticking label"))
-            VolumeSlider(volume: $player.tickingVolume)
-        }.padding(4)
-        Spacer().frame(minHeight: 0)
-    }
-}
-
-private enum ChildView {
-    case intervals, settings, sounds
-}
+// MARK: - Root Popover View
 
 struct TBPopoverView: View {
-    @ObservedObject var timer = TBTimer()
-    @State private var buttonHovered = false
-    @State private var activeChildView = ChildView.intervals
+    @ObservedObject var coordinator: SessionCoordinator
+    @ObservedObject var habitScheduler: HabitReminderScheduler
+    @ObservedObject var focusBridge: FocusShortcutBridge
+    @ObservedObject var emacsBridge: EmacsClockBridge
+    @ObservedObject var statsStore: SessionStatsStore
+    @ObservedObject var player: TBPlayer
 
-    private var startLabel = NSLocalizedString("TBPopoverView.start.label", comment: "Start label")
-    private var stopLabel = NSLocalizedString("TBPopoverView.stop.label", comment: "Stop label")
+    @State private var buttonHovered = false
+    @State private var activeTab: PopoverTab = .timer
+
+    private let startLabel = NSLocalizedString("TBPopoverView.start.label", comment: "Start label")
+    private let stopLabel = NSLocalizedString("TBPopoverView.stop.label", comment: "Stop label")
+
+    init(coordinator: SessionCoordinator) {
+        self.coordinator = coordinator
+        _habitScheduler = ObservedObject(wrappedValue: coordinator.habitScheduler)
+        _focusBridge = ObservedObject(wrappedValue: coordinator.focusShortcutBridge)
+        _emacsBridge = ObservedObject(wrappedValue: coordinator.emacsClockBridge)
+        _statsStore = ObservedObject(wrappedValue: coordinator.statsStore)
+        _player = ObservedObject(wrappedValue: coordinator.player)
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Button {
-                timer.startStop()
-                TBStatusItem.shared.closePopover(nil)
-            } label: {
-                Text(timer.timer != nil ?
-                     (buttonHovered ? stopLabel : timer.timeLeftString) :
-                        startLabel)
-                    /*
-                      When appearance is set to "Dark" and accent color is set to "Graphite"
-                      "defaultAction" button label's color is set to the same color as the
-                      button, making the button look blank. #24
-                     */
-                    .foregroundColor(Color.white)
-                    .font(.system(.body).monospacedDigit())
+        VStack(alignment: .leading, spacing: 10) {
+            // Primary Pomodoro Action Row
+            HStack(spacing: 6) {
+                Button {
+                    coordinator.startStop()
+                    if coordinator.isRunning {
+                        TBStatusItem.shared.closePopover(nil)
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Text(primaryButtonTitle)
+                            .foregroundColor(.white)
+                            .font(.system(.body, design: .rounded).weight(.medium).monospacedDigit())
+                    }
                     .frame(maxWidth: .infinity)
-            }
-            .onHover { over in
-                buttonHovered = over
-            }
-            .controlSize(.large)
-            .keyboardShortcut(.defaultAction)
+                }
+                .onHover { over in
+                    buttonHovered = over
+                }
+                .controlSize(.large)
+                .keyboardShortcut(.defaultAction)
 
-            Picker("", selection: $activeChildView) {
-                Text(NSLocalizedString("TBPopoverView.intervals.label",
-                                       comment: "Intervals label")).tag(ChildView.intervals)
-                Text(NSLocalizedString("TBPopoverView.settings.label",
-                                       comment: "Settings label")).tag(ChildView.settings)
-                Text(NSLocalizedString("TBPopoverView.sounds.label",
-                                       comment: "Sounds label")).tag(ChildView.sounds)
-            }
-            .labelsHidden()
-            .frame(maxWidth: .infinity)
-            .pickerStyle(.segmented)
-
-            GroupBox {
-                switch activeChildView {
-                case .intervals:
-                    IntervalsView().environmentObject(timer)
-                case .settings:
-                    SettingsView().environmentObject(timer)
-                case .sounds:
-                    SoundsView().environmentObject(timer.player)
+                if coordinator.phase.isBreak {
+                    Button {
+                        coordinator.skipBreak()
+                        TBStatusItem.shared.closePopover(nil)
+                    } label: {
+                        Image(systemName: "forward.end.fill")
+                    }
+                    .controlSize(.large)
+                    .help("Skip break and start focus")
                 }
             }
 
-            Group {
+            // Secondary Habit Status Strip (kept out of the status bar)
+            SecondaryHabitStatusBar(
+                coordinator: coordinator,
+                habitScheduler: habitScheduler
+            )
+
+            // Tab Switcher
+            Picker("", selection: $activeTab) {
+                ForEach(PopoverTab.allCases) { tab in
+                    Text(tab.rawValue).tag(tab)
+                }
+            }
+            .labelsHidden()
+            .pickerStyle(.segmented)
+            .frame(maxWidth: .infinity)
+
+            // Tab Content
+            GroupBox {
+                ScrollView(.vertical, showsIndicators: false) {
+                    switch activeTab {
+                    case .timer:
+                        TimerAndSoundsTab(coordinator: coordinator, player: player)
+                    case .habits:
+                        HabitsTab(habitScheduler: habitScheduler)
+                    case .hooks:
+                        IntegrationsTab(focusBridge: focusBridge, emacsBridge: emacsBridge)
+                    case .stats:
+                        CompactStatsTab(store: statsStore) {
+                            TBStatusItem.shared.closePopover(nil)
+                            coordinator.openStatsWindow()
+                        }
+                    case .settings:
+                        GeneralSettingsTab(coordinator: coordinator)
+                    }
+                }
+                .frame(maxWidth: .infinity, minHeight: 235, maxHeight: 260)
+            }
+
+            // Footer Actions
+            VStack(spacing: 4) {
                 Button {
                     NSApp.activate(ignoringOtherApps: true)
                     NSApp.orderFrontStandardAboutPanel()
                 } label: {
-                    Text(NSLocalizedString("TBPopoverView.about.label",
-                                           comment: "About label"))
-                    Spacer()
-                    Text("⌘ A").foregroundColor(Color.gray)
+                    HStack {
+                        Text(NSLocalizedString("TBPopoverView.about.label", comment: "About label"))
+                        Spacer()
+                        Text("⌘ A").foregroundStyle(.secondary)
+                    }
                 }
                 .buttonStyle(.plain)
                 .keyboardShortcut("a")
+
                 Button {
-                    NSApplication.shared.terminate(self)
+                    NSApplication.shared.terminate(nil)
                 } label: {
-                    Text(NSLocalizedString("TBPopoverView.quit.label",
-                                           comment: "Quit label"))
-                    Spacer()
-                    Text("⌘ Q").foregroundColor(Color.gray)
+                    HStack {
+                        Text(NSLocalizedString("TBPopoverView.quit.label", comment: "Quit label"))
+                        Spacer()
+                        Text("⌘ Q").foregroundStyle(.secondary)
+                    }
                 }
                 .buttonStyle(.plain)
                 .keyboardShortcut("q")
             }
         }
-        #if DEBUG
-            /*
-             After several hours of Googling and trying various StackOverflow
-             recipes I still haven't figured a reliable way to auto resize
-             popover to fit all it's contents (pull requests are welcome!).
-             The following code block is used to determine the optimal
-             geometry of the popover.
-             */
-            .overlay(
-                GeometryReader { proxy in
-                    debugSize(proxy: proxy)
-                }
-            )
-        #endif
-            /* Use values from GeometryReader */
-//            .frame(width: 240, height: 276)
-            .padding(12)
+        .padding(12)
+        .frame(width: 330)
+    }
+
+    private var primaryButtonTitle: String {
+        guard coordinator.isRunning else { return startLabel }
+        if buttonHovered {
+            return stopLabel
+        }
+        return "\(coordinator.phase.displayName) · \(coordinator.timeLeftString)"
     }
 }
 
-#if DEBUG
-    func debugSize(proxy: GeometryProxy) -> some View {
-        print("Optimal popover size:", proxy.size)
-        return Color.clear
+// MARK: - Secondary Habit Status Strip
+
+private struct SecondaryHabitStatusBar: View {
+    @ObservedObject var coordinator: SessionCoordinator
+    @ObservedObject var habitScheduler: HabitReminderScheduler
+
+    var body: some View {
+        if coordinator.isPopoverVisible {
+            TimelineView(.periodic(from: .now, by: 1.0)) { context in
+                content(now: context.date)
+            }
+        } else {
+            content(now: Date())
+        }
     }
-#endif
+
+    private func content(now: Date) -> some View {
+        HStack(spacing: 6) {
+            // Eye Rest Status Pill
+            HStack(spacing: 5) {
+                Image(systemName: "eye")
+                    .font(.caption)
+                    .foregroundStyle(.teal)
+                Text(habitScheduler.eyeRestStatusText(now: now, pomodoroPhase: coordinator.phase))
+                    .font(.caption.monospacedDigit())
+                    .lineLimit(1)
+                Spacer(minLength: 2)
+                Button {
+                    TBStatusItem.shared.closePopover(nil)
+                    habitScheduler.triggerEyeRestNow()
+                } label: {
+                    Image(systemName: "play.fill")
+                        .font(.system(size: 9))
+                }
+                .buttonStyle(.borderless)
+                .help("Start eye rest overlay now")
+                .disabled(habitScheduler.isEyeRestOverlayActive)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+
+            // Hydration Status Pill
+            HStack(spacing: 5) {
+                Image(systemName: habitScheduler.isWaterDue ? "drop.fill" : "drop")
+                    .font(.caption)
+                    .foregroundStyle(habitScheduler.isWaterDue ? .cyan : .blue)
+                Text(habitScheduler.waterStatusText(now: now))
+                    .font(.caption.monospacedDigit())
+                    .lineLimit(1)
+                Spacer(minLength: 2)
+                Button {
+                    habitScheduler.logWaterDrink()
+                } label: {
+                    Text("+1 (\(habitScheduler.todayWaterCount))")
+                        .font(.system(size: 10, weight: .medium).monospacedDigit())
+                }
+                .buttonStyle(.borderless)
+                .foregroundStyle(habitScheduler.isWaterDue ? .cyan : .secondary)
+                .help("Log a glass of water")
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background(
+                (habitScheduler.isWaterDue ? Color.cyan.opacity(0.14) : Color.primary.opacity(0.05)),
+                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+            )
+        }
+    }
+}
+
+// MARK: - Timer & Sounds Tab
+
+private struct TimerAndSoundsTab: View {
+    @ObservedObject var coordinator: SessionCoordinator
+    @ObservedObject var player: TBPlayer
+    private let minStr = NSLocalizedString("IntervalsView.min", comment: "min")
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Stepper(value: $coordinator.workIntervalLength, in: 1 ... 90) {
+                HStack {
+                    Text(NSLocalizedString("IntervalsView.workIntervalLength.label", comment: "Work interval"))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Text(String.localizedStringWithFormat(minStr, coordinator.workIntervalLength))
+                        .monospacedDigit()
+                }
+            }
+            Stepper(value: $coordinator.shortRestIntervalLength, in: 1 ... 60) {
+                HStack {
+                    Text(NSLocalizedString("IntervalsView.shortRestIntervalLength.label", comment: "Short rest"))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Text(String.localizedStringWithFormat(minStr, coordinator.shortRestIntervalLength))
+                        .monospacedDigit()
+                }
+            }
+            Stepper(value: $coordinator.longRestIntervalLength, in: 1 ... 60) {
+                HStack {
+                    Text(NSLocalizedString("IntervalsView.longRestIntervalLength.label", comment: "Long rest"))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Text(String.localizedStringWithFormat(minStr, coordinator.longRestIntervalLength))
+                        .monospacedDigit()
+                }
+            }
+            Stepper(value: $coordinator.workIntervalsInSet, in: 1 ... 10) {
+                HStack {
+                    Text(NSLocalizedString("IntervalsView.workIntervalsInSet.label", comment: "Intervals in set"))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Text("\(coordinator.workIntervalsInSet)")
+                        .monospacedDigit()
+                }
+            }
+
+            Divider().padding(.vertical, 2)
+
+            Text("Sounds")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+
+            VolumeRow(title: NSLocalizedString("SoundsView.isWindupEnabled.label", comment: "Windup"), volume: $player.windupVolume)
+            VolumeRow(title: NSLocalizedString("SoundsView.isDingEnabled.label", comment: "Ding"), volume: $player.dingVolume)
+            VolumeRow(title: NSLocalizedString("SoundsView.isTickingEnabled.label", comment: "Ticking"), volume: $player.tickingVolume)
+        }
+        .padding(6)
+    }
+}
+
+private struct VolumeRow: View {
+    let title: String
+    @Binding var volume: Double
+
+    var body: some View {
+        HStack {
+            Text(title)
+                .font(.caption)
+                .frame(width: 62, alignment: .leading)
+            Slider(value: $volume, in: 0 ... 2)
+                .gesture(TapGesture(count: 2).onEnded {
+                    volume = 1.0
+                })
+        }
+    }
+}
+
+// MARK: - Habits Tab (Eye Rest & Hydration)
+
+private struct HabitsTab: View {
+    @ObservedObject var habitScheduler: HabitReminderScheduler
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            // Eye Rest Section
+            VStack(alignment: .leading, spacing: 6) {
+                Toggle(isOn: Binding(
+                    get: { habitScheduler.eyeRestEnabled },
+                    set: { habitScheduler.setEyeRestEnabled($0) }
+                )) {
+                    Label("Eye Rest (20-20-20)", systemImage: "eye")
+                        .font(.callout.weight(.medium))
+                }
+                .toggleStyle(.switch)
+
+                if habitScheduler.eyeRestEnabled {
+                    Stepper(
+                        value: Binding(
+                            get: { habitScheduler.eyeRestIntervalMinutes },
+                            set: { habitScheduler.updateEyeRestInterval(minutes: $0) }
+                        ),
+                        in: 5 ... 120,
+                        step: 5
+                    ) {
+                        HStack {
+                            Text("Interval")
+                                .font(.caption)
+                            Spacer()
+                            Text("\(habitScheduler.eyeRestIntervalMinutes) min")
+                                .font(.caption.monospacedDigit())
+                        }
+                    }
+
+                    HStack(spacing: 4) {
+                        Text("Duration:")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Text("\(habitScheduler.eyeRestDurationSeconds)s")
+                            .font(.caption.weight(.semibold).monospacedDigit())
+                        Spacer()
+                        Button("-10s") {
+                            habitScheduler.adjustDefaultEyeRestDuration(by: -10)
+                        }
+                        .controlSize(.mini)
+                        Button("+10s") {
+                            habitScheduler.adjustDefaultEyeRestDuration(by: 10)
+                        }
+                        .controlSize(.mini)
+                    }
+
+                    HStack(spacing: 4) {
+                        Text("Presets:")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        ForEach(HabitReminderScheduler.eyeRestDurationPresets, id: \.self) { preset in
+                            Button("\(preset)s") {
+                                habitScheduler.setDefaultEyeRestDuration(preset)
+                            }
+                            .controlSize(.mini)
+                            .buttonStyle(.bordered)
+                            .tint(habitScheduler.eyeRestDurationSeconds == preset ? .teal : .secondary)
+                        }
+                        Spacer()
+                        Button("Preview") {
+                            TBStatusItem.shared.closePopover(nil)
+                            habitScheduler.triggerEyeRestNow()
+                        }
+                        .controlSize(.mini)
+                    }
+
+                    Text("Suppressed during Pomodoro breaks & final 2 min of focus.")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            Divider()
+
+            // Water Reminder Section
+            VStack(alignment: .leading, spacing: 6) {
+                Toggle(isOn: Binding(
+                    get: { habitScheduler.waterReminderEnabled },
+                    set: { habitScheduler.setWaterReminderEnabled($0) }
+                )) {
+                    Label("Hydration Reminder", systemImage: "drop")
+                        .font(.callout.weight(.medium))
+                }
+                .toggleStyle(.switch)
+
+                if habitScheduler.waterReminderEnabled {
+                    Stepper(
+                        value: Binding(
+                            get: { habitScheduler.waterIntervalMinutes },
+                            set: { habitScheduler.updateWaterInterval(minutes: $0) }
+                        ),
+                        in: 10 ... 180,
+                        step: 5
+                    ) {
+                        HStack {
+                            Text("Interval")
+                                .font(.caption)
+                            Spacer()
+                            Text("\(habitScheduler.waterIntervalMinutes) min")
+                                .font(.caption.monospacedDigit())
+                        }
+                    }
+
+                    HStack {
+                        Text("Today: \(habitScheduler.todayWaterCount) logged")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Snooze") {
+                            habitScheduler.snoozeWater()
+                        }
+                        .controlSize(.mini)
+                        Button("Log Drink") {
+                            habitScheduler.logWaterDrink()
+                        }
+                        .controlSize(.mini)
+                        .buttonStyle(.borderedProminent)
+                        .tint(.cyan)
+                    }
+                }
+            }
+        }
+        .padding(6)
+    }
+}
+
+// MARK: - Integrations Tab (Focus Shortcuts & Doom Emacs Org-Mode)
+
+private struct IntegrationsTab: View {
+    @ObservedObject var focusBridge: FocusShortcutBridge
+    @ObservedObject var emacsBridge: EmacsClockBridge
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            // macOS Focus Mode Shortcuts
+            VStack(alignment: .leading, spacing: 6) {
+                Toggle(isOn: $focusBridge.isEnabled) {
+                    Label("Focus Mode (Shortcuts)", systemImage: "moon.fill")
+                        .font(.callout.weight(.medium))
+                }
+                .toggleStyle(.switch)
+
+                HStack {
+                    Text("Start:")
+                        .font(.caption)
+                        .frame(width: 42, alignment: .leading)
+                    TextField("Start Focus", text: $focusBridge.startShortcutName)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.caption)
+                }
+
+                HStack {
+                    Text("Stop:")
+                        .font(.caption)
+                        .frame(width: 42, alignment: .leading)
+                    TextField("Stop Focus", text: $focusBridge.stopShortcutName)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.caption)
+                }
+
+                HStack(spacing: 6) {
+                    Button("Test Start") {
+                        focusBridge.testStartShortcut()
+                    }
+                    .controlSize(.mini)
+                    Button("Test Stop") {
+                        focusBridge.testStopShortcut()
+                    }
+                    .controlSize(.mini)
+                    Spacer()
+                    StatusLabel(text: focusBridge.lastStatus, succeeded: focusBridge.lastRunSucceeded)
+                }
+            }
+
+            Divider()
+
+            // Doom Emacs Org-Mode Clocking
+            VStack(alignment: .leading, spacing: 6) {
+                Toggle(isOn: $emacsBridge.isEnabled) {
+                    Label("Emacs Org Clock", systemImage: "terminal")
+                        .font(.callout.weight(.medium))
+                }
+                .toggleStyle(.switch)
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("emacsclient path")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    TextField("/opt/homebrew/bin/emacsclient", text: $emacsBridge.emacsClientPath)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.caption.monospaced())
+                }
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Org Task ID (optional; fallback: org-clock-in-last)")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    TextField("UUID or leave blank", text: $emacsBridge.orgTaskId)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.caption.monospaced())
+                }
+
+                HStack(spacing: 6) {
+                    Button("Ping Daemon") {
+                        emacsBridge.testConnection()
+                    }
+                    .controlSize(.mini)
+                    Spacer()
+                    StatusLabel(text: emacsBridge.lastStatus, succeeded: emacsBridge.lastRunSucceeded)
+                }
+            }
+        }
+        .padding(6)
+    }
+}
+
+private struct StatusLabel: View {
+    let text: String
+    let succeeded: Bool?
+
+    var body: some View {
+        Text(text)
+            .font(.caption2)
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .foregroundStyle(color)
+    }
+
+    private var color: Color {
+        switch succeeded {
+        case .some(true): return .green
+        case .some(false): return .orange
+        case .none: return .secondary
+        }
+    }
+}
+
+// MARK: - Compact Stats Tab
+
+private struct CompactStatsTab: View {
+    @ObservedObject var store: SessionStatsStore
+    let onOpenFullWindow: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                MiniStatTile(
+                    label: "Today",
+                    value: SessionStatsStore.formatFocusDuration(store.todaySummary.totalSeconds)
+                )
+                MiniStatTile(
+                    label: "7 Days",
+                    value: SessionStatsStore.formatFocusDuration(store.last7DaysFocusSeconds)
+                )
+                MiniStatTile(
+                    label: "Streak",
+                    value: "\(store.currentStreakDays)d"
+                )
+            }
+
+            HeatmapView(
+                store: store,
+                weeks: 16,
+                cellSize: 11,
+                cellSpacing: 3,
+                showWeekdayLabels: true
+            )
+
+            HStack {
+                Text("\(store.totalCompletedSessions) completed total")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button("Full Stats Window…") {
+                    onOpenFullWindow()
+                }
+                .controlSize(.small)
+            }
+        }
+        .padding(6)
+    }
+}
+
+private struct MiniStatTile: View {
+    let label: String
+    let value: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(label)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            Text(value)
+                .font(.callout.weight(.semibold).monospacedDigit())
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+    }
+}
+
+// MARK: - General Settings Tab
+
+private struct GeneralSettingsTab: View {
+    @ObservedObject var coordinator: SessionCoordinator
+    @ObservedObject private var launchAtLogin = LaunchAtLogin.observable
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            KeyboardShortcuts.Recorder(for: .startStopTimer) {
+                Text(NSLocalizedString("SettingsView.shortcut.label", comment: "Shortcut label"))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            Toggle(isOn: $coordinator.stopAfterBreak) {
+                Text(NSLocalizedString("SettingsView.stopAfterBreak.label", comment: "Stop after break"))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .toggleStyle(.switch)
+
+            Toggle(isOn: $coordinator.showTimerInMenuBar) {
+                Text(NSLocalizedString("SettingsView.showTimerInMenuBar.label", comment: "Show timer in menu bar"))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .toggleStyle(.switch)
+            .onChange(of: coordinator.showTimerInMenuBar) { _ in
+                coordinator.refreshStatusBar()
+            }
+
+            Toggle(isOn: $launchAtLogin.isEnabled) {
+                Text(NSLocalizedString("SettingsView.launchAtLogin.label", comment: "Launch at login"))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .toggleStyle(.switch)
+
+            Divider()
+
+            Text("URL scheme commands: tomatobar://startstop, tomatobar://eyerest, tomatobar://drink, tomatobar://stats")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        }
+        .padding(6)
+    }
+}

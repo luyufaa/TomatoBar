@@ -1,5 +1,6 @@
-import SwiftUI
+import AppKit
 import LaunchAtLogin
+import SwiftUI
 
 extension NSImage.Name {
     static let idle = Self("BarIconIdle")
@@ -25,40 +26,60 @@ struct TBApp: App {
     }
 }
 
-class TBStatusItem: NSObject, NSApplicationDelegate {
-    private var popover = NSPopover()
+@MainActor
+final class TBStatusItem: NSObject, NSApplicationDelegate, NSPopoverDelegate {
+    private let popover = NSPopover()
     private var statusBarItem: NSStatusItem?
+    private(set) var coordinator: SessionCoordinator!
+
     static var shared: TBStatusItem!
 
     func applicationDidFinishLaunching(_: Notification) {
-        let view = TBPopoverView()
-
-        popover.behavior = .transient
-        popover.contentViewController = NSViewController()
-        popover.contentViewController?.view = NSHostingView(rootView: view)
-        if let contentViewController = popover.contentViewController {
-            popover.contentSize.height = contentViewController.view.intrinsicContentSize.height
-            popover.contentSize.width = 240
-        }
+        coordinator = SessionCoordinator()
 
         statusBarItem = NSStatusBar.system.statusItem(
             withLength: NSStatusItem.variableLength
         )
         statusBarItem?.button?.imagePosition = .imageLeft
-        setIcon(name: .idle)
-        statusBarItem?.button?.action = #selector(TBStatusItem.togglePopover(_:))
+        statusBarItem?.button?.target = self
+        statusBarItem?.button?.action = #selector(togglePopover(_:))
+
+        coordinator.onStatusBarUpdate = { [weak self] icon, title in
+            self?.setIcon(name: icon)
+            self?.setTitle(title: title)
+        }
+        coordinator.refreshStatusBar()
+
+        let rootView = TBPopoverView(coordinator: coordinator)
+        let hostingController = NSHostingController(rootView: rootView)
+        popover.behavior = .transient
+        popover.delegate = self
+        popover.contentViewController = hostingController
+        popover.contentSize = NSSize(width: 330, height: 470)
+    }
+
+    func popoverWillShow(_: Notification) {
+        coordinator?.setPopoverVisible(true)
+    }
+
+    func popoverDidClose(_: Notification) {
+        coordinator?.setPopoverVisible(false)
+    }
+
+    func applicationWillTerminate(_: Notification) {
+        coordinator?.handleApplicationWillTerminate()
     }
 
     func setTitle(title: String?) {
         let paragraphStyle = NSMutableParagraphStyle()
         paragraphStyle.lineHeightMultiple = 0.9
-        paragraphStyle.alignment = NSTextAlignment.center
+        paragraphStyle.alignment = .center
 
         let attributedTitle = NSAttributedString(
-            string: title != nil ? " \(title!)" : "",
+            string: title.map { " \($0)" } ?? "",
             attributes: [
-                NSAttributedString.Key.font: digitFont,
-                NSAttributedString.Key.paragraphStyle: paragraphStyle
+                .font: digitFont,
+                .paragraphStyle: paragraphStyle,
             ]
         )
         statusBarItem?.button?.attributedTitle = attributedTitle
@@ -70,7 +91,7 @@ class TBStatusItem: NSObject, NSApplicationDelegate {
 
     func showPopover(_: AnyObject?) {
         if let button = statusBarItem?.button {
-            popover.show(relativeTo: button.bounds, of: button, preferredEdge: NSRectEdge.minY)
+            popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
             popover.contentViewController?.view.window?.makeKey()
         }
     }

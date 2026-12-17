@@ -1,68 +1,117 @@
 import AVFoundation
 import SwiftUI
 
+@MainActor
 class TBPlayer: ObservableObject {
-    private var windupSound: AVAudioPlayer
-    private var dingSound: AVAudioPlayer
-    private var tickingSound: AVAudioPlayer
+    private static let silentThreshold: Double = 0.001
+
+    private var windupSound: AVAudioPlayer?
+    private var dingSound: AVAudioPlayer?
+    private var tickingSound: AVAudioPlayer?
+    private var isTickingRequested: Bool = false
 
     @AppStorage("windupVolume") var windupVolume: Double = 1.0 {
         didSet {
-            setVolume(windupSound, windupVolume)
+            if windupVolume <= Self.silentThreshold {
+                windupSound?.stop()
+                windupSound = nil
+            } else {
+                windupSound?.setVolume(Float(windupVolume), fadeDuration: 0)
+            }
         }
     }
+
     @AppStorage("dingVolume") var dingVolume: Double = 1.0 {
         didSet {
-            setVolume(dingSound, dingVolume)
+            if dingVolume <= Self.silentThreshold {
+                dingSound?.stop()
+                dingSound = nil
+            } else {
+                dingSound?.setVolume(Float(dingVolume), fadeDuration: 0)
+            }
         }
     }
+
     @AppStorage("tickingVolume") var tickingVolume: Double = 1.0 {
         didSet {
-            setVolume(tickingSound, tickingVolume)
+            if tickingVolume <= Self.silentThreshold {
+                releaseTickingPlayer()
+            } else if isTickingRequested {
+                playTickingIfNeeded()
+            } else {
+                tickingSound?.setVolume(Float(tickingVolume), fadeDuration: 0)
+            }
         }
     }
 
-    private func setVolume(_ sound: AVAudioPlayer, _ volume: Double) {
-        sound.setVolume(Float(volume), fadeDuration: 0)
-    }
-
-    init() {
-        let windupSoundAsset = NSDataAsset(name: "windup")
-        let dingSoundAsset = NSDataAsset(name: "ding")
-        let tickingSoundAsset = NSDataAsset(name: "ticking")
-
-        let wav = AVFileType.wav.rawValue
-        do {
-            windupSound = try AVAudioPlayer(data: windupSoundAsset!.data, fileTypeHint: wav)
-            dingSound = try AVAudioPlayer(data: dingSoundAsset!.data, fileTypeHint: wav)
-            tickingSound = try AVAudioPlayer(data: tickingSoundAsset!.data, fileTypeHint: wav)
-        } catch {
-            fatalError("Error initializing players: \(error)")
-        }
-
-        windupSound.prepareToPlay()
-        dingSound.prepareToPlay()
-        tickingSound.numberOfLoops = -1
-        tickingSound.prepareToPlay()
-
-        setVolume(windupSound, windupVolume)
-        setVolume(dingSound, dingVolume)
-        setVolume(tickingSound, tickingVolume)
-    }
+    init() {}
 
     func playWindup() {
-        windupSound.play()
+        guard windupVolume > Self.silentThreshold else { return }
+        if windupSound == nil {
+            windupSound = loadPlayer(named: "windup")
+        }
+        guard let player = windupSound else { return }
+        player.setVolume(Float(windupVolume), fadeDuration: 0)
+        player.currentTime = 0
+        player.play()
     }
 
     func playDing() {
-        dingSound.play()
+        guard dingVolume > Self.silentThreshold else { return }
+        if dingSound == nil {
+            dingSound = loadPlayer(named: "ding")
+        }
+        guard let player = dingSound else { return }
+        player.setVolume(Float(dingVolume), fadeDuration: 0)
+        player.currentTime = 0
+        player.play()
     }
 
     func startTicking() {
-        tickingSound.play()
+        isTickingRequested = true
+        guard tickingVolume > Self.silentThreshold else {
+            releaseTickingPlayer()
+            return
+        }
+        playTickingIfNeeded()
     }
 
     func stopTicking() {
-        tickingSound.stop()
+        isTickingRequested = false
+        releaseTickingPlayer()
+    }
+
+    private func playTickingIfNeeded() {
+        if tickingSound == nil {
+            guard let player = loadPlayer(named: "ticking") else { return }
+            player.numberOfLoops = -1
+            tickingSound = player
+        }
+        guard let player = tickingSound else { return }
+        player.setVolume(Float(tickingVolume), fadeDuration: 0)
+        if !player.isPlaying {
+            player.play()
+        }
+    }
+
+    private func releaseTickingPlayer() {
+        tickingSound?.stop()
+        tickingSound = nil
+    }
+
+    private func loadPlayer(named assetName: String) -> AVAudioPlayer? {
+        guard let asset = NSDataAsset(name: assetName) else {
+            print("Missing audio asset: \(assetName)")
+            return nil
+        }
+        do {
+            let player = try AVAudioPlayer(data: asset.data, fileTypeHint: AVFileType.wav.rawValue)
+            player.prepareToPlay()
+            return player
+        } catch {
+            print("Error initializing audio player '\(assetName)': \(error)")
+            return nil
+        }
     }
 }

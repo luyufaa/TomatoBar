@@ -1,37 +1,36 @@
 import Foundation
-import SwiftUI
 
 protocol TBLogEvent: Encodable {
     var type: String { get }
     var timestamp: Date { get }
 }
 
-class TBLogEventAppStart: TBLogEvent {
-    internal let type = "appstart"
-    internal let timestamp: Date = Date()
+final class TBLogEventAppStart: TBLogEvent {
+    let type = "appstart"
+    let timestamp: Date = Date()
 }
 
-class TBLogEventTransition: TBLogEvent {
-    internal let type = "transition"
-    internal let timestamp: Date = Date()
+final class TBLogEventTransition: TBLogEvent {
+    let type = "transition"
+    let timestamp: Date = Date()
 
     private let event: String
     private let fromState: String
     private let toState: String
 
-    init(fromContext ctx: TBStateMachine.Context) {
-        event = "\(ctx.event!)"
-        fromState = "\(ctx.fromState)"
-        toState = "\(ctx.toState)"
+    init(event: SessionTransitionEvent, from fromState: SessionPhase, to toState: SessionPhase) {
+        self.event = event.rawValue
+        self.fromState = fromState.rawValue
+        self.toState = toState.rawValue
     }
 }
 
 private let logFileName = "TomatoBar.log"
-private let lineEnd = "\n".data(using: .utf8)!
+private let lineEnd = Data("\n".utf8)
 
 internal let logger = TBLogger()
 
-class TBLogger {
+final class TBLogger {
     private let logHandle: FileHandle?
     private let encoder = JSONEncoder()
 
@@ -55,14 +54,13 @@ class TBLogger {
         }
 
         logHandle = FileHandle(forUpdatingAtPath: logPath)
-        guard logHandle != nil else {
+        if logHandle == nil {
             print("cannot open log file")
-            return
         }
     }
 
     func append(event: TBLogEvent) {
-        guard let logHandle = logHandle else {
+        guard let logHandle else {
             return
         }
         do {

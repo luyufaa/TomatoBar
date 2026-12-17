@@ -1,29 +1,32 @@
+import Foundation
 import UserNotifications
 
 enum TBNotification {
     enum Category: String {
-        case restStarted, restFinished
+        case restStarted
+        case restFinished
+        case waterReminder
     }
 
     enum Action: String {
         case skipRest
+        case logWater
+        case snoozeWater
     }
 }
 
-typealias TBNotificationHandler = (TBNotification.Action) -> Void
+typealias TBNotificationHandler = @MainActor (TBNotification.Action) -> Void
 
-class TBNotificationCenter: NSObject, UNUserNotificationCenterDelegate {
-    private var center = UNUserNotificationCenter.current()
+final class TBNotificationCenter: NSObject, UNUserNotificationCenterDelegate {
+    private let center = UNUserNotificationCenter.current()
     private var handler: TBNotificationHandler?
 
     override init() {
         super.init()
 
-        center.requestAuthorization(
-            options: [.alert]
-        ) { _, error in
-            if error != nil {
-                print("Error requesting notification authorization: \(error!)")
+        center.requestAuthorization(options: [.alert, .sound]) { _, error in
+            if let error {
+                print("Error requesting notification authorization: \(error)")
             }
         }
 
@@ -45,9 +48,26 @@ class TBNotificationCenter: NSObject, UNUserNotificationCenterDelegate {
             intentIdentifiers: []
         )
 
+        let actionLogWater = UNNotificationAction(
+            identifier: TBNotification.Action.logWater.rawValue,
+            title: "Log Drink",
+            options: []
+        )
+        let actionSnoozeWater = UNNotificationAction(
+            identifier: TBNotification.Action.snoozeWater.rawValue,
+            title: "Snooze",
+            options: []
+        )
+        let waterCategory = UNNotificationCategory(
+            identifier: TBNotification.Category.waterReminder.rawValue,
+            actions: [actionLogWater, actionSnoozeWater],
+            intentIdentifiers: []
+        )
+
         center.setNotificationCategories([
             restStartedCategory,
             restFinishedCategory,
+            waterCategory,
         ])
     }
 
@@ -55,15 +75,26 @@ class TBNotificationCenter: NSObject, UNUserNotificationCenterDelegate {
         self.handler = handler
     }
 
-    func userNotificationCenter(_: UNUserNotificationCenter,
-                                didReceive response: UNNotificationResponse,
-                                withCompletionHandler _: @escaping () -> Void)
-    {
-        if handler != nil {
-            if let action = TBNotification.Action(rawValue: response.actionIdentifier) {
-                handler!(action)
+    func userNotificationCenter(
+        _: UNUserNotificationCenter,
+        willPresent _: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        completionHandler([.banner, .sound])
+    }
+
+    func userNotificationCenter(
+        _: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        if let action = TBNotification.Action(rawValue: response.actionIdentifier),
+           let handler {
+            Task { @MainActor in
+                handler(action)
             }
         }
+        completionHandler()
     }
 
     func send(title: String, body: String, category: TBNotification.Category) {
@@ -71,14 +102,16 @@ class TBNotificationCenter: NSObject, UNUserNotificationCenterDelegate {
         content.title = title
         content.body = body
         content.categoryIdentifier = category.rawValue
+        content.sound = .default
+
         let request = UNNotificationRequest(
             identifier: UUID().uuidString,
             content: content,
             trigger: nil
         )
         center.add(request) { error in
-            if error != nil {
-                print("Error adding notification: \(error!)")
+            if let error {
+                print("Error adding notification: \(error)")
             }
         }
     }
