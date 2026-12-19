@@ -2,6 +2,7 @@ import AppKit
 import Combine
 import KeyboardShortcuts
 import SwiftUI
+import WidgetKit
 
 @MainActor
 final class SessionCoordinator: ObservableObject {
@@ -15,6 +16,27 @@ final class SessionCoordinator: ObservableObject {
     @AppStorage("workIntervalsInSet") var workIntervalsInSet: Int = 4
     // Hidden preference retained from upstream TomatoBar: overrun past deadline during sleep aborts session
     @AppStorage("overrunTimeLimit") var overrunTimeLimit: Double = -60.0
+    @AppStorage("liveActivityDisplayMode") var liveActivityDisplayModeRaw: String = LiveActivityDisplayMode.activeOnly.rawValue
+    @AppStorage("liveActivityPlacement") var liveActivityPlacementRaw: String = LiveActivityPlacement.topCenter.rawValue
+
+    var liveActivityDisplayMode: LiveActivityDisplayMode {
+        get { LiveActivityDisplayMode(rawValue: liveActivityDisplayModeRaw) ?? .activeOnly }
+        set {
+            liveActivityDisplayModeRaw = newValue.rawValue
+            objectWillChange.send()
+            liveActivityController.resetTemporaryDismissal()
+            refreshLiveActivity()
+        }
+    }
+
+    var liveActivityPlacement: LiveActivityPlacement {
+        get { LiveActivityPlacement(rawValue: liveActivityPlacementRaw) ?? .topCenter }
+        set {
+            liveActivityPlacementRaw = newValue.rawValue
+            objectWillChange.send()
+            refreshLiveActivity()
+        }
+    }
 
     // MARK: - Published Pomodoro State
 
@@ -39,6 +61,7 @@ final class SessionCoordinator: ObservableObject {
     let habitScheduler = HabitReminderScheduler()
     let fullScreenWhitelist = FullScreenWhitelistManager()
     let overlayController = OverlayWindowController()
+    let liveActivityController = LiveActivityWindowController()
     let focusShortcutBridge = FocusShortcutBridge()
     let emacsClockBridge = EmacsClockBridge()
     let statsStore = SessionStatsStore()
@@ -51,19 +74,26 @@ final class SessionCoordinator: ObservableObject {
     private var isReconciling: Bool = false
     private var wakeObserver: NSObjectProtocol?
     private var clockChangeObserver: NSObjectProtocol?
+    private var widgetCommandObserver: DarwinNotificationObserver?
+    private var lastHandledWidgetCommandId: UUID?
     private var cancellables = Set<AnyCancellable>()
 
     init() {
         wireSubsystems()
         wireKeyboardShortcuts()
         wireURLSchemeHandler()
+        wireWidgetCommandObserver()
         wireWakeAndClockObservers()
         scheduleNextTick(now: Date())
         publishStatusBar()
+        syncWidgets(reloadTimelines: true)
+        refreshLiveActivity()
+        handlePendingWidgetCommand()
     }
 
     deinit {
         heartbeatTimer?.invalidate()
+        widgetCommandObserver?.unregister()
         if let wakeObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
         }
@@ -81,6 +111,34 @@ final class SessionCoordinator: ObservableObject {
         } else {
             transitionToIdle(event: .stop, now: now)
         }
+    }
+
+    func startFocusIfIdle() {
+        guard phase == .idle else {
+            syncWidgets(reloadTimelines: true)
+            return
+        }
+        transitionToFocus(event: .start, now: Date())
+    }
+
+    func stopIfRunning() {
+        guard phase.isActive else {
+            syncWidgets(reloadTimelines: true)
+            return
+        }
+        transitionToIdle(event: .stop, now: Date())
+    }
+
+    func refreshLiveActivity() {
+        liveActivityController.update(coordinator: self)
+    }
+
+    func showLiveActivityNow() {
+        if liveActivityDisplayMode == .off {
+            liveActivityDisplayMode = .activeOnly
+        }
+        liveActivityController.resetTemporaryDismissal()
+        refreshLiveActivity()
     }
 
     func skipBreak() {
@@ -111,6 +169,7 @@ final class SessionCoordinator: ObservableObject {
 
     func handleApplicationWillTerminate() {
         overlayController.dismissImmediately()
+        liveActivityController.tearDown()
         if phase == .focus {
             let now = Date()
             recordCurrentFocusSession(completed: false, endedAt: now)
@@ -118,6 +177,13 @@ final class SessionCoordinator: ObservableObject {
             focusShortcutBridge.exitFocus()
             emacsClockBridge.clockOut()
         }
+        phase = .idle
+        deadline = nil
+        sessionStartedAt = nil
+        plannedDurationSeconds = 0
+        remainingSeconds = 0
+        timeLeftString = ""
+        syncWidgets(reloadTimelines: true)
     }
 
     // MARK: - State Transitions
@@ -140,6 +206,8 @@ final class SessionCoordinator: ObservableObject {
 
         updateCountdownDisplay(now: now)
         publishStatusBar()
+        syncWidgets(reloadTimelines: true)
+        refreshLiveActivity()
         scheduleNextTick(now: now)
     }
 
@@ -186,6 +254,8 @@ final class SessionCoordinator: ObservableObject {
 
         updateCountdownDisplay(now: now)
         publishStatusBar()
+        syncWidgets(reloadTimelines: true)
+        refreshLiveActivity()
         scheduleNextTick(now: now)
     }
 
@@ -211,6 +281,8 @@ final class SessionCoordinator: ObservableObject {
         logger.append(event: TBLogEventTransition(event: event, from: previousPhase, to: .idle))
 
         publishStatusBar()
+        syncWidgets(reloadTimelines: true)
+        refreshLiveActivity()
         if !isReconciling {
             habitScheduler.tick(now: now, pomodoroPhase: phase, pomodoroRemainingSeconds: remainingSeconds)
             scheduleNextTick(now: now)
@@ -346,6 +418,8 @@ final class SessionCoordinator: ObservableObject {
             pomodoroRemainingSeconds: remainingSeconds
         )
         isReconciling = false
+        syncWidgets(reloadTimelines: true)
+        refreshLiveActivity()
         scheduleNextTick(now: now)
     }
 
@@ -404,10 +478,15 @@ final class SessionCoordinator: ObservableObject {
         habitScheduler.onPresentEyeRestOverlay = { [weak self] in
             guard let self else { return }
             self.overlayController.show(coordinator: self)
+            self.refreshLiveActivity()
+            self.syncWidgets(reloadTimelines: true)
         }
 
         habitScheduler.onDismissEyeRestOverlay = { [weak self] in
-            self?.overlayController.dismiss()
+            guard let self else { return }
+            self.overlayController.dismiss()
+            self.refreshLiveActivity()
+            self.syncWidgets(reloadTimelines: true)
         }
 
         habitScheduler.onEyeRestCompleted = { [weak self] in
@@ -419,9 +498,28 @@ final class SessionCoordinator: ObservableObject {
         }
 
         habitScheduler.onScheduleChanged = { [weak self] in
-            guard let self, !self.isReconciling else { return }
-            self.scheduleNextTick(now: Date())
+            guard let self else { return }
+            self.syncWidgets(reloadTimelines: true)
+            if !self.isReconciling {
+                self.scheduleNextTick(now: Date())
+            }
         }
+
+        fullScreenWhitelist.onWhitelistChanged = { [weak self] in
+            guard let self else { return }
+            self.refreshLiveActivity()
+            self.syncWidgets(reloadTimelines: true)
+        }
+
+        fullScreenWhitelist.$activeSuppressedAppName
+            .dropFirst()
+            .removeDuplicates()
+            .sink { [weak self] _ in
+                guard let self else { return }
+                self.refreshLiveActivity()
+                self.syncWidgets(reloadTimelines: true)
+            }
+            .store(in: &cancellables)
 
         notificationCenter.setActionHandler { [weak self] action in
             guard let self else { return }
@@ -431,6 +529,116 @@ final class SessionCoordinator: ObservableObject {
                     self.skipBreak()
                 }
             }
+        }
+    }
+
+    // MARK: - WidgetKit & Control Center Synchronization
+
+    func syncWidgets(reloadTimelines: Bool = true) {
+        let now = Date()
+        let snapshot = makeWidgetSnapshot(now: now)
+        TomatoBarSharedStore.saveSnapshot(snapshot)
+
+        if reloadTimelines {
+            WidgetCenter.shared.reloadTimelines(ofKind: TomatoBarSharedConfig.timerWidgetKind)
+            if #available(macOS 26.0, *) {
+                ControlCenter.shared.reloadAllControls()
+            }
+        }
+    }
+
+    private func makeWidgetSnapshot(now: Date) -> TomatoBarWidgetSnapshot {
+        let weeks = 16
+        let columns = statsStore.heatmapColumns(weeks: weeks, endingOn: now)
+        var flattenedDays: [TomatoBarHeatmapDaySnapshot] = []
+        flattenedDays.reserveCapacity(weeks * 7)
+
+        for column in columns {
+            for day in column {
+                if let day {
+                    flattenedDays.append(
+                        TomatoBarHeatmapDaySnapshot(
+                            id: day.id,
+                            date: day.date,
+                            intensityLevel: day.intensityLevel,
+                            totalSeconds: day.totalSeconds,
+                            isFuture: false
+                        )
+                    )
+                } else {
+                    flattenedDays.append(
+                        TomatoBarHeatmapDaySnapshot(
+                            id: "future-\(flattenedDays.count)",
+                            date: now,
+                            intensityLevel: 0,
+                            totalSeconds: 0,
+                            isFuture: true
+                        )
+                    )
+                }
+            }
+        }
+
+        let today = statsStore.todaySummary
+        return TomatoBarWidgetSnapshot(
+            updatedAt: now,
+            phase: phase,
+            sessionStartedAt: sessionStartedAt,
+            deadline: deadline,
+            plannedDurationSeconds: plannedDurationSeconds,
+            consecutiveWorkIntervals: consecutiveWorkIntervals,
+            workIntervalsInSet: workIntervalsInSet,
+            workIntervalLengthMinutes: workIntervalLength,
+            shortRestIntervalLengthMinutes: shortRestIntervalLength,
+            longRestIntervalLengthMinutes: longRestIntervalLength,
+            eyeRestEnabled: habitScheduler.eyeRestEnabled,
+            isEyeRestOverlayActive: habitScheduler.isEyeRestOverlayActive,
+            activeEyeRestIsLong: habitScheduler.activeEyeRestBreakKind == .longBreak,
+            activeEyeRestDeadline: habitScheduler.activeEyeRestDeadline,
+            nextEyeRestDate: habitScheduler.nextEyeRestDate,
+            nextEyeRestIsLong: habitScheduler.nextEyeRestBreakKind == .longBreak,
+            eyeRestCycleIndex: habitScheduler.eyeRestCycleIndex,
+            eyeRestIntervalsInSet: habitScheduler.eyeRestIntervalsInSet,
+            eyeRestDeferredByPomodoro: habitScheduler.isEyeRestDeferredByPomodoro,
+            suppressedAppName: fullScreenWhitelist.activeSuppressedAppName,
+            todayFocusSeconds: today.totalSeconds,
+            todayCompletedCount: today.completedCount,
+            last7DaysFocusSeconds: statsStore.last7DaysFocusSeconds,
+            currentStreakDays: statsStore.currentStreakDays,
+            totalCompletedSessions: statsStore.totalCompletedSessions,
+            heatmapWeeks: weeks,
+            heatmapDays: flattenedDays
+        )
+    }
+
+    private func wireWidgetCommandObserver() {
+        widgetCommandObserver = DarwinNotificationObserver(
+            name: TomatoBarSharedConfig.commandDarwinNotification
+        ) { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.handlePendingWidgetCommand()
+            }
+        }
+    }
+
+    private func handlePendingWidgetCommand() {
+        guard let pending = TomatoBarSharedStore.consumePendingCommand() else { return }
+        guard pending.id != lastHandledWidgetCommandId else { return }
+        lastHandledWidgetCommandId = pending.id
+
+        switch pending.command {
+        case .startStop:
+            startStop()
+        case .startFocus:
+            startFocusIfIdle()
+        case .stopSession:
+            stopIfRunning()
+        case .skipBreak:
+            skipBreak()
+        case .triggerEyeRest:
+            habitScheduler.triggerEyeRestNow()
+        case .openStats:
+            openStatsWindow()
         }
     }
 
@@ -468,6 +676,10 @@ final class SessionCoordinator: ObservableObject {
         switch host.lowercased() {
         case "startstop":
             startStop()
+        case "start":
+            startFocusIfIdle()
+        case "stop":
+            stopIfRunning()
         case "skipbreak":
             skipBreak()
         case "eyerest":
@@ -482,6 +694,8 @@ final class SessionCoordinator: ObservableObject {
             }
         case "stats":
             openStatsWindow()
+        case "liveactivity":
+            showLiveActivityNow()
         default:
             print("url handling error: unknown command \(host)")
         }

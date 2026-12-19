@@ -236,6 +236,9 @@ private struct TimerAndSoundsTab: View {
                         .monospacedDigit()
                 }
             }
+            .onChange(of: coordinator.workIntervalLength) { _ in
+                coordinator.syncWidgets(reloadTimelines: true)
+            }
             Stepper(value: $coordinator.shortRestIntervalLength, in: 1 ... 60) {
                 HStack {
                     Text(NSLocalizedString("IntervalsView.shortRestIntervalLength.label", comment: "Short rest"))
@@ -259,6 +262,9 @@ private struct TimerAndSoundsTab: View {
                     Text("\(coordinator.workIntervalsInSet)")
                         .monospacedDigit()
                 }
+            }
+            .onChange(of: coordinator.workIntervalsInSet) { _ in
+                coordinator.syncWidgets(reloadTimelines: true)
             }
 
             Divider().padding(.vertical, 2)
@@ -743,7 +749,59 @@ private struct GeneralSettingsTab: View {
 
             Divider()
 
-            Text("URL scheme commands: tomatobar://startstop, tomatobar://eyerest[/short|/long], tomatobar://stats")
+            VStack(alignment: .leading, spacing: 6) {
+                Label("Live Activity & Widgets", systemImage: "rectangle.topthird.inset.filled")
+                    .font(.callout.weight(.medium))
+
+                HStack {
+                    Text("Live Activity Pill")
+                        .font(.caption)
+                    Spacer()
+                    Picker("", selection: Binding(
+                        get: { coordinator.liveActivityDisplayMode },
+                        set: { coordinator.liveActivityDisplayMode = $0 }
+                    )) {
+                        ForEach(LiveActivityDisplayMode.allCases) { mode in
+                            Text(mode.displayName).tag(mode)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 120)
+                }
+
+                if coordinator.liveActivityDisplayMode != .off {
+                    HStack {
+                        Text("Position")
+                            .font(.caption)
+                        Spacer()
+                        Picker("", selection: Binding(
+                            get: { coordinator.liveActivityPlacement },
+                            set: { coordinator.liveActivityPlacement = $0 }
+                        )) {
+                            ForEach(LiveActivityPlacement.allCases) { placement in
+                                Text(placement.displayName).tag(placement)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 120)
+                    }
+                }
+
+                HStack {
+                    Text("Desktop & Control Center widgets sync automatically.")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Sync") {
+                        coordinator.syncWidgets(reloadTimelines: true)
+                    }
+                    .controlSize(.mini)
+                }
+            }
+
+            Divider()
+
+            Text("URL scheme commands: tomatobar://startstop, tomatobar://start, tomatobar://stop, tomatobar://skipbreak, tomatobar://eyerest[/short|/long], tomatobar://liveactivity, tomatobar://stats")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
         }
