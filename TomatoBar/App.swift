@@ -56,7 +56,7 @@ final class TBStatusItem: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         popover.behavior = .transient
         popover.delegate = self
         popover.contentViewController = hostingController
-        popover.contentSize = NSSize(width: 330, height: 470)
+        popover.contentSize = NSSize(width: 356, height: 540)
     }
 
     func popoverWillShow(_: Notification) {

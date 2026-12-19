@@ -21,7 +21,6 @@
 		A10000062C00000100000002 /* SessionStatsStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000062C00000100000001 /* SessionStatsStore.swift */; };
 		A10000072C00000100000002 /* HeatmapView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000072C00000100000001 /* HeatmapView.swift */; };
 		A10000082C00000100000002 /* FullScreenWhitelist.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000082C00000100000001 /* FullScreenWhitelist.swift */; };
-		A10000092C00000100000002 /* LiveActivityWindowController.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000092C00000100000001 /* LiveActivityWindowController.swift */; };
 		A10000112C00000100000002 /* TomatoBarSharedState.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000112C00000100000001 /* TomatoBarSharedState.swift */; };
 		B10000022C00000100000002 /* TomatoBarWidgetBundle.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000022C00000100000001 /* TomatoBarWidgetBundle.swift */; };
 		B10000032C00000100000002 /* TomatoBarTimerWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000032C00000100000001 /* TomatoBarTimerWidget.swift */; };
@@ -80,7 +79,6 @@
 		A10000062C00000100000001 /* SessionStatsStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionStatsStore.swift; sourceTree = "<group>"; };
 		A10000072C00000100000001 /* HeatmapView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HeatmapView.swift; sourceTree = "<group>"; };
 		A10000082C00000100000001 /* FullScreenWhitelist.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FullScreenWhitelist.swift; sourceTree = "<group>"; };
-		A10000092C00000100000001 /* LiveActivityWindowController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveActivityWindowController.swift; sourceTree = "<group>"; };
 		A10000112C00000100000001 /* TomatoBarSharedState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TomatoBarSharedState.swift; sourceTree = "<group>"; };
 		B10000022C00000100000001 /* TomatoBarWidgetBundle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TomatoBarWidgetBundle.swift; sourceTree = "<group>"; };
 		B10000032C00000100000001 /* TomatoBarTimerWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TomatoBarTimerWidget.swift; sourceTree = "<group>"; };
@@ -155,7 +153,6 @@
 				A10000012C00000100000001 /* SessionCoordinator.swift */,
 				A10000022C00000100000001 /* HabitReminderScheduler.swift */,
 				A10000032C00000100000001 /* OverlayWindowController.swift */,
-				A10000092C00000100000001 /* LiveActivityWindowController.swift */,
 				A10000042C00000100000001 /* FocusShortcutBridge.swift */,
 				A10000052C00000100000001 /* EmacsClockBridge.swift */,
 				A10000062C00000100000001 /* SessionStatsStore.swift */,
@@ -347,7 +344,6 @@
 				A10000062C00000100000002 /* SessionStatsStore.swift in Sources */,
 				A10000072C00000100000002 /* HeatmapView.swift in Sources */,
 				A10000082C00000100000002 /* FullScreenWhitelist.swift in Sources */,
-				A10000092C00000100000002 /* LiveActivityWindowController.swift in Sources */,
 				A10000112C00000100000002 /* TomatoBarSharedState.swift in Sources */,
 				8A21B78C27EE31A20009E5DB /* App.swift in Sources */,
 				8AA5B3F22812A74600BE1A6C /* Notifications.swift in Sources */,

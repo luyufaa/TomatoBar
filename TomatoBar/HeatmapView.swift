@@ -256,13 +256,16 @@ final class StatsWindowController: NSObject, NSWindowDelegate {
         let hostingController = NSHostingController(rootView: dashboard)
 
         let newWindow = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 760, height: 500),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            contentRect: NSRect(x: 0, y: 0, width: 780, height: 550),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
         newWindow.title = "TomatoBar Focus Statistics"
-        newWindow.minSize = NSSize(width: 620, height: 420)
+        newWindow.titlebarAppearsTransparent = true
+        newWindow.titleVisibility = .hidden
+        newWindow.isMovableByWindowBackground = true
+        newWindow.minSize = NSSize(width: 640, height: 460)
         newWindow.isReleasedWhenClosed = false
         newWindow.delegate = self
         newWindow.center()
@@ -284,50 +287,93 @@ final class StatsWindowController: NSObject, NSWindowDelegate {
 struct StatsDashboardView: View {
     @ObservedObject var store: SessionStatsStore
     @State private var selectedWeeks: Int = 26
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            HStack {
+            // Top Window Header
+            HStack(spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: [TBDesign.focusAccent, TBDesign.focusAccent.opacity(0.75)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                        .frame(width: 40, height: 40)
+                    Image(systemName: "chart.bar.xaxis")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(.white)
+                }
+
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Focus Activity")
-                        .font(.title2.weight(.semibold))
-                    Text("Completed and aborted Pomodoro sessions stored locally")
-                        .font(.caption)
+                    Text("Focus Statistics")
+                        .font(.system(size: 20, weight: .semibold, design: .rounded))
+                    Text("Completed and stopped Pomodoro sessions stored locally")
+                        .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                 }
-                Spacer()
-                Picker("Range", selection: $selectedWeeks) {
-                    Text("26 Weeks").tag(26)
-                    Text("52 Weeks").tag(52)
-                }
-                .pickerStyle(.segmented)
-                .frame(width: 180)
-            }
 
+                Spacer()
+
+                Picker("Range", selection: $selectedWeeks) {
+                    Text("16W").tag(16)
+                    Text("26W").tag(26)
+                    Text("52W").tag(52)
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .frame(width: 170)
+
+                Button {
+                    NSWorkspace.shared.activateFileViewerSelecting([store.storageURL])
+                } label: {
+                    Label("Reveal JSON", systemImage: "folder")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Color.primary.opacity(0.06), in: Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.top, 14)
+
+            // KPI Metric Cards
             HStack(spacing: 12) {
                 StatMetricCard(
                     title: "Today",
                     value: SessionStatsStore.formatFocusDuration(store.todaySummary.totalSeconds),
-                    subtitle: "\(store.todaySummary.completedCount) completed"
+                    subtitle: "\(store.todaySummary.completedCount) completed",
+                    icon: "sun.max.fill",
+                    tint: TBDesign.focusAccent
                 )
                 StatMetricCard(
                     title: "Last 7 Days",
                     value: SessionStatsStore.formatFocusDuration(store.last7DaysFocusSeconds),
-                    subtitle: "Rolling week"
+                    subtitle: "Rolling week",
+                    icon: "calendar",
+                    tint: TBDesign.shortBreakAccent
                 )
                 StatMetricCard(
                     title: "Current Streak",
                     value: "\(store.currentStreakDays)d",
-                    subtitle: "Active focus days"
+                    subtitle: "Active focus days",
+                    icon: "flame.fill",
+                    tint: .orange
                 )
                 StatMetricCard(
                     title: "All-Time",
                     value: SessionStatsStore.formatFocusDuration(store.totalFocusSeconds),
-                    subtitle: "\(store.totalCompletedSessions) pomodoros"
+                    subtitle: "\(store.totalCompletedSessions) pomodoros",
+                    icon: "checkmark.seal.fill",
+                    tint: TBDesign.longBreakAccent
                 )
             }
 
-            GroupBox {
+            // Contribution Heatmap Card
+            VStack(alignment: .leading, spacing: 6) {
                 HeatmapView(
                     store: store,
                     weeks: selectedWeeks,
@@ -335,60 +381,102 @@ struct StatsDashboardView: View {
                     cellSpacing: 3,
                     showWeekdayLabels: true
                 )
-                .padding(8)
             }
+            .padding(14)
+            .background(
+                Color.primary.opacity(colorScheme == .dark ? 0.05 : 0.035),
+                in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.075), lineWidth: 0.5)
+            )
 
-            VStack(alignment: .leading, spacing: 6) {
+            // Recent Sessions Card
+            VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    Text("Recent Sessions")
-                        .font(.headline)
+                    Label("Recent Sessions", systemImage: "clock.arrow.circlepath")
+                        .font(.system(size: 13.5, weight: .semibold, design: .rounded))
                     Spacer()
-                    Button {
-                        NSWorkspace.shared.activateFileViewerSelecting([store.storageURL])
-                    } label: {
-                        Label("Reveal JSON", systemImage: "folder")
-                            .font(.caption)
-                    }
-                    .buttonStyle(.link)
+                    Text("\(store.recentSessions.count) most recent")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
                 }
 
                 if store.recentSessions.isEmpty {
-                    Text("No focus sessions recorded yet. Start a Pomodoro to populate your heatmap.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .padding(.vertical, 8)
+                    VStack(spacing: 6) {
+                        Image(systemName: "timer")
+                            .font(.system(size: 22))
+                            .foregroundStyle(.tertiary)
+                        Text("No focus sessions recorded yet")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(.secondary)
+                        Text("Start a Pomodoro session to populate your heatmap and history.")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(.vertical, 22)
                 } else {
-                    List(store.recentSessions) { record in
-                        HStack {
-                            Image(systemName: record.completed ? "checkmark.circle.fill" : "stop.circle")
-                                .foregroundStyle(record.completed ? .green : .orange)
-                            Text(Self.sessionDateFormatter.string(from: record.startedAt))
-                                .font(.callout.monospacedDigit())
-                            if let orgTaskId = record.orgTaskId, !orgTaskId.isEmpty {
-                                Text(orgTaskId)
-                                    .font(.caption.monospaced())
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                            }
-                            Spacer()
-                            Text(SessionStatsStore.formatFocusDuration(record.durationSeconds))
-                                .font(.callout.weight(.medium).monospacedDigit())
-                            Text(record.completed ? "Completed" : "Stopped")
-                                .font(.caption2)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
+                    ScrollView(.vertical, showsIndicators: true) {
+                        LazyVStack(spacing: 6) {
+                            ForEach(store.recentSessions) { record in
+                                HStack(spacing: 10) {
+                                    Image(systemName: record.completed ? "checkmark.circle.fill" : "stop.circle.fill")
+                                        .font(.system(size: 14))
+                                        .foregroundStyle(record.completed ? .green : .orange)
+
+                                    Text(Self.sessionDateFormatter.string(from: record.startedAt))
+                                        .font(.system(size: 12.5, weight: .medium).monospacedDigit())
+
+                                    if let orgTaskId = record.orgTaskId, !orgTaskId.isEmpty {
+                                        Text(orgTaskId)
+                                            .font(.system(size: 10.5).monospaced())
+                                            .foregroundStyle(.secondary)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(Color.primary.opacity(0.06), in: Capsule())
+                                            .lineLimit(1)
+                                    }
+
+                                    Spacer()
+
+                                    Text(SessionStatsStore.formatFocusDuration(record.durationSeconds))
+                                        .font(.system(size: 12.5, weight: .semibold, design: .rounded).monospacedDigit())
+
+                                    Text(record.completed ? "Completed" : "Stopped")
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 3)
+                                        .background(
+                                            (record.completed ? Color.green : Color.orange).opacity(0.14),
+                                            in: Capsule()
+                                        )
+                                        .foregroundStyle(record.completed ? .green : .orange)
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
                                 .background(
-                                    (record.completed ? Color.green : Color.orange).opacity(0.15),
-                                    in: Capsule()
+                                    Color.primary.opacity(colorScheme == .dark ? 0.045 : 0.03),
+                                    in: RoundedRectangle(cornerRadius: 9, style: .continuous)
                                 )
-                                .foregroundStyle(record.completed ? .green : .orange)
+                            }
                         }
                     }
-                    .listStyle(.bordered(alternatesRowBackgrounds: true))
                 }
             }
+            .padding(14)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .background(
+                Color.primary.opacity(colorScheme == .dark ? 0.05 : 0.035),
+                in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.075), lineWidth: 0.5)
+            )
         }
-        .padding(20)
+        .padding(22)
     }
 
     private static let sessionDateFormatter: DateFormatter = {
@@ -403,20 +491,41 @@ private struct StatMetricCard: View {
     let title: String
     let value: String
     let subtitle: String
+    let icon: String
+    let tint: Color
+
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title)
-                .font(.caption)
-                .foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: icon)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(tint)
+                    .frame(width: 22, height: 22)
+                    .background(tint.opacity(0.14), in: Circle())
+                Text(title)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+            }
             Text(value)
-                .font(.title3.weight(.semibold).monospacedDigit())
+                .font(.system(size: 22, weight: .semibold, design: .rounded).monospacedDigit())
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
             Text(subtitle)
-                .font(.caption2)
+                .font(.system(size: 10.5))
                 .foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(10)
-        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .padding(12)
+        .background(
+            Color.primary.opacity(colorScheme == .dark ? 0.05 : 0.035),
+            in: RoundedRectangle(cornerRadius: 13, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.075), lineWidth: 0.5)
+        )
     }
 }

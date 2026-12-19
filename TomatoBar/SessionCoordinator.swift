@@ -16,27 +16,6 @@ final class SessionCoordinator: ObservableObject {
     @AppStorage("workIntervalsInSet") var workIntervalsInSet: Int = 4
     // Hidden preference retained from upstream TomatoBar: overrun past deadline during sleep aborts session
     @AppStorage("overrunTimeLimit") var overrunTimeLimit: Double = -60.0
-    @AppStorage("liveActivityDisplayMode") var liveActivityDisplayModeRaw: String = LiveActivityDisplayMode.activeOnly.rawValue
-    @AppStorage("liveActivityPlacement") var liveActivityPlacementRaw: String = LiveActivityPlacement.topCenter.rawValue
-
-    var liveActivityDisplayMode: LiveActivityDisplayMode {
-        get { LiveActivityDisplayMode(rawValue: liveActivityDisplayModeRaw) ?? .activeOnly }
-        set {
-            liveActivityDisplayModeRaw = newValue.rawValue
-            objectWillChange.send()
-            liveActivityController.resetTemporaryDismissal()
-            refreshLiveActivity()
-        }
-    }
-
-    var liveActivityPlacement: LiveActivityPlacement {
-        get { LiveActivityPlacement(rawValue: liveActivityPlacementRaw) ?? .topCenter }
-        set {
-            liveActivityPlacementRaw = newValue.rawValue
-            objectWillChange.send()
-            refreshLiveActivity()
-        }
-    }
 
     // MARK: - Published Pomodoro State
 
@@ -61,7 +40,6 @@ final class SessionCoordinator: ObservableObject {
     let habitScheduler = HabitReminderScheduler()
     let fullScreenWhitelist = FullScreenWhitelistManager()
     let overlayController = OverlayWindowController()
-    let liveActivityController = LiveActivityWindowController()
     let focusShortcutBridge = FocusShortcutBridge()
     let emacsClockBridge = EmacsClockBridge()
     let statsStore = SessionStatsStore()
@@ -87,7 +65,6 @@ final class SessionCoordinator: ObservableObject {
         scheduleNextTick(now: Date())
         publishStatusBar()
         syncWidgets(reloadTimelines: true)
-        refreshLiveActivity()
         handlePendingWidgetCommand()
     }
 
@@ -129,18 +106,6 @@ final class SessionCoordinator: ObservableObject {
         transitionToIdle(event: .stop, now: Date())
     }
 
-    func refreshLiveActivity() {
-        liveActivityController.update(coordinator: self)
-    }
-
-    func showLiveActivityNow() {
-        if liveActivityDisplayMode == .off {
-            liveActivityDisplayMode = .activeOnly
-        }
-        liveActivityController.resetTemporaryDismissal()
-        refreshLiveActivity()
-    }
-
     func skipBreak() {
         guard phase.isBreak else { return }
         let now = Date()
@@ -169,7 +134,6 @@ final class SessionCoordinator: ObservableObject {
 
     func handleApplicationWillTerminate() {
         overlayController.dismissImmediately()
-        liveActivityController.tearDown()
         if phase == .focus {
             let now = Date()
             recordCurrentFocusSession(completed: false, endedAt: now)
@@ -207,7 +171,6 @@ final class SessionCoordinator: ObservableObject {
         updateCountdownDisplay(now: now)
         publishStatusBar()
         syncWidgets(reloadTimelines: true)
-        refreshLiveActivity()
         scheduleNextTick(now: now)
     }
 
@@ -255,7 +218,6 @@ final class SessionCoordinator: ObservableObject {
         updateCountdownDisplay(now: now)
         publishStatusBar()
         syncWidgets(reloadTimelines: true)
-        refreshLiveActivity()
         scheduleNextTick(now: now)
     }
 
@@ -282,7 +244,6 @@ final class SessionCoordinator: ObservableObject {
 
         publishStatusBar()
         syncWidgets(reloadTimelines: true)
-        refreshLiveActivity()
         if !isReconciling {
             habitScheduler.tick(now: now, pomodoroPhase: phase, pomodoroRemainingSeconds: remainingSeconds)
             scheduleNextTick(now: now)
@@ -419,7 +380,6 @@ final class SessionCoordinator: ObservableObject {
         )
         isReconciling = false
         syncWidgets(reloadTimelines: true)
-        refreshLiveActivity()
         scheduleNextTick(now: now)
     }
 
@@ -478,14 +438,12 @@ final class SessionCoordinator: ObservableObject {
         habitScheduler.onPresentEyeRestOverlay = { [weak self] in
             guard let self else { return }
             self.overlayController.show(coordinator: self)
-            self.refreshLiveActivity()
             self.syncWidgets(reloadTimelines: true)
         }
 
         habitScheduler.onDismissEyeRestOverlay = { [weak self] in
             guard let self else { return }
             self.overlayController.dismiss()
-            self.refreshLiveActivity()
             self.syncWidgets(reloadTimelines: true)
         }
 
@@ -507,7 +465,6 @@ final class SessionCoordinator: ObservableObject {
 
         fullScreenWhitelist.onWhitelistChanged = { [weak self] in
             guard let self else { return }
-            self.refreshLiveActivity()
             self.syncWidgets(reloadTimelines: true)
         }
 
@@ -516,7 +473,6 @@ final class SessionCoordinator: ObservableObject {
             .removeDuplicates()
             .sink { [weak self] _ in
                 guard let self else { return }
-                self.refreshLiveActivity()
                 self.syncWidgets(reloadTimelines: true)
             }
             .store(in: &cancellables)
@@ -694,8 +650,6 @@ final class SessionCoordinator: ObservableObject {
             }
         case "stats":
             openStatsWindow()
-        case "liveactivity":
-            showLiveActivityNow()
         default:
             print("url handling error: unknown command \(host)")
         }

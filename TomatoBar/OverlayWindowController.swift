@@ -417,10 +417,10 @@ struct EyeRestOverlayView: View {
                     }
                 }
 
-                // Live Duration Adjustment Controls
-                VStack(spacing: 12) {
+                // Glass Control Dock
+                VStack(spacing: 14) {
                     if isLongBreak {
-                        HStack(spacing: 10) {
+                        HStack(spacing: 8) {
                             OverlayPillButton(title: "-1m", systemImage: "minus", highlightColor: accentColor) {
                                 habitScheduler.adjustActiveEyeRest(by: -60)
                             }
@@ -440,7 +440,7 @@ struct EyeRestOverlayView: View {
                             }
                         }
                     } else {
-                        HStack(spacing: 10) {
+                        HStack(spacing: 8) {
                             OverlayPillButton(title: "-10s", systemImage: "minus", highlightColor: accentColor) {
                                 habitScheduler.adjustActiveEyeRest(by: -10)
                             }
@@ -462,32 +462,50 @@ struct EyeRestOverlayView: View {
                     }
 
                     // Primary Dismiss / Postpone Actions
-                    HStack(spacing: 14) {
+                    HStack(spacing: 12) {
                         Button {
                             habitScheduler.postponeEyeRest()
                         } label: {
                             Label("Postpone \(habitScheduler.eyeRestPostponeMinutes)m", systemImage: "clock.arrow.circlepath")
-                                .font(.system(size: 13, weight: .medium))
+                                .font(.system(size: 13, weight: .medium, design: .rounded))
                                 .padding(.horizontal, 16)
                                 .padding(.vertical, 9)
-                                .background(Color.white.opacity(0.12), in: Capsule())
-                                .foregroundStyle(.white.opacity(0.9))
+                                .background(Color.white.opacity(0.11), in: Capsule())
+                                .overlay(
+                                    Capsule()
+                                        .strokeBorder(Color.white.opacity(0.15), lineWidth: 0.75)
+                                )
+                                .foregroundStyle(.white.opacity(0.92))
                         }
                         .buttonStyle(.plain)
 
                         Button {
                             habitScheduler.skipEyeRest()
                         } label: {
-                            Label("Skip (Esc)", systemImage: "forward.end")
-                                .font(.system(size: 13, weight: .medium))
-                                .padding(.horizontal, 16)
+                            Label("Skip (Esc)", systemImage: "forward.end.fill")
+                                .font(.system(size: 13, weight: .semibold, design: .rounded))
+                                .padding(.horizontal, 18)
                                 .padding(.vertical, 9)
-                                .background(Color.white.opacity(0.18), in: Capsule())
+                                .background(accentColor.opacity(0.32), in: Capsule())
+                                .overlay(
+                                    Capsule()
+                                        .strokeBorder(accentColor.opacity(0.65), lineWidth: 1)
+                                )
                                 .foregroundStyle(.white)
                         }
                         .buttonStyle(.plain)
                     }
                 }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 16)
+                .background(
+                    Color.white.opacity(0.06),
+                    in: RoundedRectangle(cornerRadius: 22, style: .continuous)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 22, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.12), lineWidth: 1)
+                )
 
                 if !isPrimaryScreen {
                     Text("Press Esc on any display to dismiss")
