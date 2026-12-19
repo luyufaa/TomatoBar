@@ -5,13 +5,10 @@ enum TBNotification {
     enum Category: String {
         case restStarted
         case restFinished
-        case waterReminder
     }
 
     enum Action: String {
         case skipRest
-        case logWater
-        case snoozeWater
     }
 }
 
@@ -48,26 +45,9 @@ final class TBNotificationCenter: NSObject, UNUserNotificationCenterDelegate {
             intentIdentifiers: []
         )
 
-        let actionLogWater = UNNotificationAction(
-            identifier: TBNotification.Action.logWater.rawValue,
-            title: "Log Drink",
-            options: []
-        )
-        let actionSnoozeWater = UNNotificationAction(
-            identifier: TBNotification.Action.snoozeWater.rawValue,
-            title: "Snooze",
-            options: []
-        )
-        let waterCategory = UNNotificationCategory(
-            identifier: TBNotification.Category.waterReminder.rawValue,
-            actions: [actionLogWater, actionSnoozeWater],
-            intentIdentifiers: []
-        )
-
         center.setNotificationCategories([
             restStartedCategory,
             restFinishedCategory,
-            waterCategory,
         ])
     }
 

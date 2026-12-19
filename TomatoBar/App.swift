@@ -30,6 +30,7 @@ struct TBApp: App {
 final class TBStatusItem: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private let popover = NSPopover()
     private var statusBarItem: NSStatusItem?
+    private var popoverPreviouslyActiveApp: NSRunningApplication?
     private(set) var coordinator: SessionCoordinator!
 
     static var shared: TBStatusItem!
@@ -59,11 +60,47 @@ final class TBStatusItem: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     func popoverWillShow(_: Notification) {
+        if let frontmost = NSWorkspace.shared.frontmostApplication,
+           frontmost.bundleIdentifier != Bundle.main.bundleIdentifier {
+            popoverPreviouslyActiveApp = frontmost
+        }
         coordinator?.setPopoverVisible(true)
     }
 
     func popoverDidClose(_: Notification) {
         coordinator?.setPopoverVisible(false)
+        let targetApp = popoverPreviouslyActiveApp
+        popoverPreviouslyActiveApp = nil
+
+        DispatchQueue.main.async { [weak self] in
+            guard let self,
+                  !self.popover.isShown,
+                  self.coordinator?.habitScheduler.isEyeRestOverlayActive != true,
+                  NSApp.isActive,
+                  !self.hasOtherVisibleAppWindows()
+            else {
+                return
+            }
+            if let targetApp, !targetApp.isTerminated {
+                if #available(macOS 14.0, *) {
+                    NSApp.yieldActivation(to: targetApp)
+                    targetApp.activate()
+                } else {
+                    targetApp.activate(options: .activateIgnoringOtherApps)
+                }
+            }
+        }
+    }
+
+    private func hasOtherVisibleAppWindows() -> Bool {
+        NSApp.windows.contains { window in
+            guard window.isVisible else { return false }
+            let className = NSStringFromClass(type(of: window))
+            if className.contains("StatusBar") || className.contains("Popover") {
+                return false
+            }
+            return true
+        }
     }
 
     func applicationWillTerminate(_: Notification) {

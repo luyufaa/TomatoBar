@@ -23,6 +23,7 @@ private enum PopoverTab: String, CaseIterable, Identifiable {
 struct TBPopoverView: View {
     @ObservedObject var coordinator: SessionCoordinator
     @ObservedObject var habitScheduler: HabitReminderScheduler
+    @ObservedObject var fullScreenWhitelist: FullScreenWhitelistManager
     @ObservedObject var focusBridge: FocusShortcutBridge
     @ObservedObject var emacsBridge: EmacsClockBridge
     @ObservedObject var statsStore: SessionStatsStore
@@ -37,6 +38,7 @@ struct TBPopoverView: View {
     init(coordinator: SessionCoordinator) {
         self.coordinator = coordinator
         _habitScheduler = ObservedObject(wrappedValue: coordinator.habitScheduler)
+        _fullScreenWhitelist = ObservedObject(wrappedValue: coordinator.fullScreenWhitelist)
         _focusBridge = ObservedObject(wrappedValue: coordinator.focusShortcutBridge)
         _emacsBridge = ObservedObject(wrappedValue: coordinator.emacsClockBridge)
         _statsStore = ObservedObject(wrappedValue: coordinator.statsStore)
@@ -81,7 +83,8 @@ struct TBPopoverView: View {
             // Secondary Habit Status Strip (kept out of the status bar)
             SecondaryHabitStatusBar(
                 coordinator: coordinator,
-                habitScheduler: habitScheduler
+                habitScheduler: habitScheduler,
+                fullScreenWhitelist: fullScreenWhitelist
             )
 
             // Tab Switcher
@@ -101,7 +104,10 @@ struct TBPopoverView: View {
                     case .timer:
                         TimerAndSoundsTab(coordinator: coordinator, player: player)
                     case .habits:
-                        HabitsTab(habitScheduler: habitScheduler)
+                        HabitsTab(
+                            habitScheduler: habitScheduler,
+                            fullScreenWhitelist: fullScreenWhitelist
+                        )
                     case .hooks:
                         IntegrationsTab(focusBridge: focusBridge, emacsBridge: emacsBridge)
                     case .stats:
@@ -162,6 +168,7 @@ struct TBPopoverView: View {
 private struct SecondaryHabitStatusBar: View {
     @ObservedObject var coordinator: SessionCoordinator
     @ObservedObject var habitScheduler: HabitReminderScheduler
+    @ObservedObject var fullScreenWhitelist: FullScreenWhitelistManager
 
     var body: some View {
         if coordinator.isPopoverVisible {
@@ -174,63 +181,41 @@ private struct SecondaryHabitStatusBar: View {
     }
 
     private func content(now: Date) -> some View {
-        HStack(spacing: 6) {
-            // Eye Rest Status Pill
-            let isLongEyeRest = habitScheduler.eyeRestEnabled && (
-                habitScheduler.isEyeRestOverlayActive
-                    ? habitScheduler.activeEyeRestBreakKind == .longBreak
-                    : habitScheduler.nextEyeRestBreakKind == .longBreak
-            )
+        let isLongEyeRest = habitScheduler.eyeRestEnabled && (
+            habitScheduler.isEyeRestOverlayActive
+                ? habitScheduler.activeEyeRestBreakKind == .longBreak
+                : habitScheduler.nextEyeRestBreakKind == .longBreak
+        )
 
-            HStack(spacing: 5) {
-                Image(systemName: isLongEyeRest ? "eye.circle" : "eye")
-                    .font(.caption)
-                    .foregroundStyle(isLongEyeRest ? .indigo : .teal)
-                Text(habitScheduler.eyeRestStatusText(now: now, pomodoroPhase: coordinator.phase))
-                    .font(.caption.monospacedDigit())
-                    .lineLimit(1)
-                Spacer(minLength: 2)
-                Button {
-                    TBStatusItem.shared.closePopover(nil)
-                    habitScheduler.triggerEyeRestNow()
-                } label: {
-                    Image(systemName: "play.fill")
-                        .font(.system(size: 9))
-                }
-                .buttonStyle(.borderless)
-                .help("Start \(habitScheduler.nextEyeRestBreakKind.displayName.lowercased()) now")
-                .disabled(habitScheduler.isEyeRestOverlayActive)
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-            .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-
-            // Hydration Status Pill
-            HStack(spacing: 5) {
-                Image(systemName: habitScheduler.isWaterDue ? "drop.fill" : "drop")
-                    .font(.caption)
-                    .foregroundStyle(habitScheduler.isWaterDue ? .cyan : .blue)
-                Text(habitScheduler.waterStatusText(now: now))
-                    .font(.caption.monospacedDigit())
-                    .lineLimit(1)
-                Spacer(minLength: 2)
-                Button {
-                    habitScheduler.logWaterDrink()
-                } label: {
-                    Text("+1 (\(habitScheduler.todayWaterCount))")
-                        .font(.system(size: 10, weight: .medium).monospacedDigit())
-                }
-                .buttonStyle(.borderless)
-                .foregroundStyle(habitScheduler.isWaterDue ? .cyan : .secondary)
-                .help("Log a glass of water")
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-            .background(
-                (habitScheduler.isWaterDue ? Color.cyan.opacity(0.14) : Color.primary.opacity(0.05)),
-                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+        return HStack(spacing: 6) {
+            Image(systemName: isLongEyeRest ? "eye.circle" : "eye")
+                .font(.caption)
+                .foregroundStyle(isLongEyeRest ? .indigo : .teal)
+            Text(
+                habitScheduler.eyeRestStatusText(
+                    now: now,
+                    pomodoroPhase: coordinator.phase,
+                    suppressedAppName: fullScreenWhitelist.activeSuppressedAppName
+                )
             )
+            .font(.caption.monospacedDigit())
+            .lineLimit(1)
+            .truncationMode(.tail)
+            Spacer(minLength: 4)
+            Button {
+                TBStatusItem.shared.closePopover(nil)
+                habitScheduler.triggerEyeRestNow()
+            } label: {
+                Image(systemName: "play.fill")
+                    .font(.system(size: 9))
+            }
+            .buttonStyle(.borderless)
+            .help("Start \(habitScheduler.nextEyeRestBreakKind.displayName.lowercased()) now")
+            .disabled(habitScheduler.isEyeRestOverlayActive)
         }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
     }
 }
 
@@ -307,10 +292,11 @@ private struct VolumeRow: View {
     }
 }
 
-// MARK: - Habits Tab (Eye Rest & Hydration)
+// MARK: - Habits Tab (Eye Rest & Full-Screen Whitelist)
 
 private struct HabitsTab: View {
     @ObservedObject var habitScheduler: HabitReminderScheduler
+    @ObservedObject var fullScreenWhitelist: FullScreenWhitelistManager
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -454,50 +440,89 @@ private struct HabitsTab: View {
 
             Divider()
 
-            // Water Reminder Section
+            // Full-Screen App Whitelist Section
             VStack(alignment: .leading, spacing: 6) {
-                Toggle(isOn: Binding(
-                    get: { habitScheduler.waterReminderEnabled },
-                    set: { habitScheduler.setWaterReminderEnabled($0) }
-                )) {
-                    Label("Hydration Reminder", systemImage: "drop")
+                Toggle(isOn: $fullScreenWhitelist.isEnabled) {
+                    Label("Full-Screen Whitelist", systemImage: "macwindow.on.rectangle")
                         .font(.callout.weight(.medium))
                 }
                 .toggleStyle(.switch)
 
-                if habitScheduler.waterReminderEnabled {
-                    Stepper(
-                        value: Binding(
-                            get: { habitScheduler.waterIntervalMinutes },
-                            set: { habitScheduler.updateWaterInterval(minutes: $0) }
-                        ),
-                        in: 10 ... 180,
-                        step: 5
-                    ) {
-                        HStack {
-                            Text("Interval")
-                                .font(.caption)
-                            Spacer()
-                            Text("\(habitScheduler.waterIntervalMinutes) min")
-                                .font(.caption.monospacedDigit())
+                Text("Skip eye rest & reminder notifications when these apps are in full screen.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+
+                if fullScreenWhitelist.isEnabled {
+                    HStack(spacing: 6) {
+                        Button {
+                            fullScreenWhitelist.presentAddAppPanel()
+                        } label: {
+                            Label("Add App…", systemImage: "plus")
                         }
+                        .controlSize(.small)
+
+                        Menu {
+                            if fullScreenWhitelist.runningCandidateApps.isEmpty {
+                                Text("No other running apps")
+                            } else {
+                                ForEach(fullScreenWhitelist.runningCandidateApps, id: \.processIdentifier) { app in
+                                    Button(app.localizedName ?? app.bundleIdentifier ?? "Unknown") {
+                                        fullScreenWhitelist.add(runningApp: app)
+                                    }
+                                }
+                            }
+                        } label: {
+                            Label("Add Running", systemImage: "app.badge.checkmark")
+                        }
+                        .controlSize(.small)
+
+                        Spacer()
                     }
 
-                    HStack {
-                        Text("Today: \(habitScheduler.todayWaterCount) logged")
-                            .font(.caption.monospacedDigit())
+                    if fullScreenWhitelist.apps.isEmpty {
+                        Text("No apps whitelisted yet.")
+                            .font(.caption2)
                             .foregroundStyle(.secondary)
-                        Spacer()
-                        Button("Snooze") {
-                            habitScheduler.snoozeWater()
+                            .padding(.vertical, 2)
+                    } else {
+                        VStack(spacing: 4) {
+                            ForEach(fullScreenWhitelist.apps) { app in
+                                HStack(spacing: 6) {
+                                    if let icon = fullScreenWhitelist.icon(for: app) {
+                                        Image(nsImage: icon)
+                                            .resizable()
+                                            .frame(width: 16, height: 16)
+                                    } else {
+                                        Image(systemName: "app")
+                                            .font(.caption)
+                                            .frame(width: 16, height: 16)
+                                    }
+
+                                    Text(app.displayName)
+                                        .font(.caption)
+                                        .lineLimit(1)
+                                        .truncationMode(.tail)
+
+                                    Spacer()
+
+                                    Button {
+                                        fullScreenWhitelist.remove(app)
+                                    } label: {
+                                        Image(systemName: "xmark.circle.fill")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help("Remove \(app.displayName) from whitelist")
+                                }
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 4)
+                                .background(
+                                    Color.primary.opacity(0.04),
+                                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                )
+                            }
                         }
-                        .controlSize(.mini)
-                        Button("Log Drink") {
-                            habitScheduler.logWaterDrink()
-                        }
-                        .controlSize(.mini)
-                        .buttonStyle(.borderedProminent)
-                        .tint(.cyan)
                     }
                 }
             }
@@ -718,7 +743,7 @@ private struct GeneralSettingsTab: View {
 
             Divider()
 
-            Text("URL scheme commands: tomatobar://startstop, tomatobar://eyerest[/short|/long], tomatobar://drink, tomatobar://stats")
+            Text("URL scheme commands: tomatobar://startstop, tomatobar://eyerest[/short|/long], tomatobar://stats")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
         }

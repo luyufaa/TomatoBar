@@ -42,17 +42,9 @@ final class HabitReminderScheduler: ObservableObject {
     @AppStorage("eyeRestIntervalsInSet") var eyeRestIntervalsInSet: Int = 3
     @AppStorage("eyeRestPostponeMinutes") var eyeRestPostponeMinutes: Int = 5
 
-    @AppStorage("waterReminderEnabled") var waterReminderEnabled: Bool = true
-    @AppStorage("waterIntervalMinutes") var waterIntervalMinutes: Int = 45
-    @AppStorage("waterSnoozeMinutes") var waterSnoozeMinutes: Int = 10
-
-    @AppStorage("waterCountDayKey") private var waterCountDayKey: String = ""
-    @AppStorage("waterCountTodayStorage") private var waterCountTodayStorage: Int = 0
-
     // MARK: - Published Schedule & Overlay State
 
     @Published private(set) var nextEyeRestDate: Date?
-    @Published private(set) var nextWaterReminderDate: Date?
 
     @Published private(set) var isEyeRestOverlayActive: Bool = false
     @Published private(set) var activeEyeRestBreakKind: EyeRestBreakKind = .shortBreak
@@ -61,9 +53,6 @@ final class HabitReminderScheduler: ObservableObject {
     @Published private(set) var activeEyeRestRemaining: TimeInterval = 0
     @Published private(set) var isEyeRestDeferredByPomodoro: Bool = false
     @Published private(set) var consecutiveEyeRestIntervals: Int = 0
-
-    @Published private(set) var isWaterDue: Bool = false
-    @Published private(set) var todayWaterCount: Int = 0
 
     var nextEyeRestBreakKind: EyeRestBreakKind {
         (consecutiveEyeRestIntervals + 1) >= max(1, eyeRestIntervalsInSet) ? .longBreak : .shortBreak
@@ -85,45 +74,24 @@ final class HabitReminderScheduler: ObservableObject {
     var onPresentEyeRestOverlay: (() -> Void)?
     var onDismissEyeRestOverlay: (() -> Void)?
     var onEyeRestCompleted: (() -> Void)?
-    var onWaterReminderDue: (() -> Void)?
     var onScheduleChanged: (() -> Void)?
+    /// Returns the display name of a whitelisted full-screen app currently suppressing reminders, or nil.
+    var suppressedFullScreenAppName: (() -> String?)?
 
-    // Thresholds for skipping stale reminders after a long macOS sleep
+    // Threshold for skipping stale reminders after a long macOS sleep
     private let eyeRestSleepStaleThreshold: TimeInterval = 300
-    private let waterSleepStaleThreshold: TimeInterval = 1800
 
     init(now: Date = Date()) {
-        syncWaterCountForDay(now: now)
         if eyeRestEnabled {
             nextEyeRestDate = now.addingTimeInterval(TimeInterval(eyeRestIntervalMinutes * 60))
         }
-        if waterReminderEnabled {
-            nextWaterReminderDate = now.addingTimeInterval(TimeInterval(waterIntervalMinutes * 60))
-        }
     }
 
-    func syncDayRollover(now: Date = Date()) {
-        syncWaterCountForDay(now: now)
-    }
-
-    func nextWakeDate(now: Date, pomodoroPhase: SessionPhase) -> Date? {
-        var earliest: Date?
-
-        if eyeRestEnabled && !isEyeRestOverlayActive && !pomodoroPhase.isBreak && !isEyeRestDeferredByPomodoro,
-           let due = nextEyeRestDate {
-            earliest = due
+    func nextWakeDate(now _: Date, pomodoroPhase: SessionPhase) -> Date? {
+        guard eyeRestEnabled && !isEyeRestOverlayActive && !pomodoroPhase.isBreak && !isEyeRestDeferredByPomodoro else {
+            return nil
         }
-
-        if waterReminderEnabled && !isWaterDue,
-           let due = nextWaterReminderDate {
-            if let current = earliest {
-                earliest = min(current, due)
-            } else {
-                earliest = due
-            }
-        }
-
-        return earliest
+        return nextEyeRestDate
     }
 
     // MARK: - Periodic Wall-Clock Reconciliation
@@ -133,13 +101,11 @@ final class HabitReminderScheduler: ObservableObject {
         pomodoroPhase: SessionPhase,
         pomodoroRemainingSeconds: TimeInterval
     ) {
-        syncWaterCountForDay(now: now)
         reconcileEyeRest(
             now: now,
             pomodoroPhase: pomodoroPhase,
             pomodoroRemainingSeconds: pomodoroRemainingSeconds
         )
-        reconcileWaterReminder(now: now)
     }
 
     func handleSystemWake(
@@ -147,18 +113,12 @@ final class HabitReminderScheduler: ObservableObject {
         pomodoroPhase: SessionPhase,
         pomodoroRemainingSeconds: TimeInterval
     ) {
-        syncWaterCountForDay(now: now)
-
         if isEyeRestOverlayActive, let deadline = activeEyeRestDeadline, deadline <= now {
             finishEyeRest(now: now)
         } else if eyeRestEnabled, let due = nextEyeRestDate, now.timeIntervalSince(due) > eyeRestSleepStaleThreshold {
             nextEyeRestDate = now.addingTimeInterval(TimeInterval(eyeRestIntervalMinutes * 60))
             isEyeRestDeferredByPomodoro = false
             consecutiveEyeRestIntervals = 0
-        }
-
-        if waterReminderEnabled, let due = nextWaterReminderDate, now.timeIntervalSince(due) > waterSleepStaleThreshold {
-            nextWaterReminderDate = now.addingTimeInterval(TimeInterval(waterIntervalMinutes * 60))
         }
 
         tick(
@@ -187,7 +147,7 @@ final class HabitReminderScheduler: ObservableObject {
         return false
     }
 
-    func handlePomodoroBreakStarted(now: Date = Date()) {
+    func handlePomodoroBreakStarted(now _: Date = Date()) {
         if isEyeRestOverlayActive {
             dismissActiveEyeRest(rescheduleTo: nil)
         }
@@ -267,28 +227,6 @@ final class HabitReminderScheduler: ObservableObject {
 
     func resetEyeRestCycle() {
         consecutiveEyeRestIntervals = 0
-    }
-
-    func setWaterReminderEnabled(_ enabled: Bool, now: Date = Date()) {
-        waterReminderEnabled = enabled
-        if enabled {
-            isWaterDue = false
-            nextWaterReminderDate = now.addingTimeInterval(TimeInterval(waterIntervalMinutes * 60))
-        } else {
-            isWaterDue = false
-            nextWaterReminderDate = nil
-        }
-        onScheduleChanged?()
-    }
-
-    func updateWaterInterval(minutes: Int, now: Date = Date()) {
-        let clamped = max(5, min(240, minutes))
-        waterIntervalMinutes = clamped
-        if waterReminderEnabled {
-            isWaterDue = false
-            nextWaterReminderDate = now.addingTimeInterval(TimeInterval(clamped * 60))
-        }
-        onScheduleChanged?()
     }
 
     // MARK: - Eye Rest Overlay Controls
@@ -372,28 +310,6 @@ final class HabitReminderScheduler: ObservableObject {
         }
     }
 
-    // MARK: - Water Reminder Controls
-
-    func logWaterDrink(now: Date = Date()) {
-        syncWaterCountForDay(now: now)
-        todayWaterCount += 1
-        waterCountTodayStorage = todayWaterCount
-        isWaterDue = false
-        if waterReminderEnabled {
-            nextWaterReminderDate = now.addingTimeInterval(TimeInterval(waterIntervalMinutes * 60))
-        }
-        onScheduleChanged?()
-    }
-
-    func snoozeWater(minutes: Int? = nil, now: Date = Date()) {
-        let delayMinutes = max(1, minutes ?? waterSnoozeMinutes)
-        isWaterDue = false
-        if waterReminderEnabled {
-            nextWaterReminderDate = now.addingTimeInterval(TimeInterval(delayMinutes * 60))
-        }
-        onScheduleChanged?()
-    }
-
     // MARK: - Formatted Secondary Status Helpers
 
     var activeEyeRestRemainingString: String {
@@ -406,10 +322,17 @@ final class HabitReminderScheduler: ObservableObject {
         return min(1, max(0, elapsed / activeEyeRestTotalDuration))
     }
 
-    func eyeRestStatusText(now: Date = Date(), pomodoroPhase: SessionPhase) -> String {
-        guard eyeRestEnabled else { return "Off" }
+    func eyeRestStatusText(
+        now: Date = Date(),
+        pomodoroPhase: SessionPhase,
+        suppressedAppName: String? = nil
+    ) -> String {
+        guard eyeRestEnabled else { return "Eye Rest Off" }
         if isEyeRestOverlayActive {
-            return "\(activeEyeRestBreakKind.shortLabel) \(activeEyeRestRemainingString)"
+            return "\(activeEyeRestBreakKind.displayName) · \(activeEyeRestRemainingString)"
+        }
+        if let suppressedAppName, !suppressedAppName.isEmpty {
+            return "Paused (Full Screen: \(suppressedAppName))"
         }
         if pomodoroPhase.isBreak {
             return "Paused (Break)"
@@ -421,19 +344,9 @@ final class HabitReminderScheduler: ObservableObject {
         let remaining = max(0, nextEyeRestDate.timeIntervalSince(now))
         let compact = Self.formatCompactDuration(remaining)
         if nextEyeRestBreakKind == .longBreak {
-            return "Long · \(compact)"
+            return "Long Eye Break · in \(compact)"
         }
-        return "in \(compact) · \(eyeRestCycleIndex)/\(max(1, eyeRestIntervalsInSet))"
-    }
-
-    func waterStatusText(now: Date = Date()) -> String {
-        guard waterReminderEnabled else { return "Off" }
-        if isWaterDue {
-            return "Drink now"
-        }
-        guard let nextWaterReminderDate else { return "Scheduled" }
-        let remaining = max(0, nextWaterReminderDate.timeIntervalSince(now))
-        return "in \(Self.formatCompactDuration(remaining))"
+        return "Eye Rest · in \(compact) · \(eyeRestCycleIndex)/\(max(1, eyeRestIntervalsInSet))"
     }
 
     // MARK: - Private Reconciliation
@@ -499,31 +412,16 @@ final class HabitReminderScheduler: ObservableObject {
             return
         }
 
+        // Suppress reminder while a whitelisted app is in full-screen mode.
+        if suppressedFullScreenAppName?() != nil {
+            let postponeDelay = TimeInterval(max(1, eyeRestPostponeMinutes) * 60)
+            nextEyeRestDate = now.addingTimeInterval(postponeDelay)
+            isEyeRestDeferredByPomodoro = false
+            return
+        }
+
         isEyeRestDeferredByPomodoro = false
         startEyeRestOverlay(kind: nextEyeRestBreakKind, now: now)
-    }
-
-    private func reconcileWaterReminder(now: Date) {
-        guard waterReminderEnabled else {
-            isWaterDue = false
-            nextWaterReminderDate = nil
-            return
-        }
-
-        if nextWaterReminderDate == nil {
-            nextWaterReminderDate = now.addingTimeInterval(TimeInterval(waterIntervalMinutes * 60))
-        }
-
-        guard let dueDate = nextWaterReminderDate, !isWaterDue else { return }
-        guard dueDate <= now else { return }
-
-        if now.timeIntervalSince(dueDate) > waterSleepStaleThreshold {
-            nextWaterReminderDate = now.addingTimeInterval(TimeInterval(waterIntervalMinutes * 60))
-            return
-        }
-
-        isWaterDue = true
-        onWaterReminderDue?()
     }
 
     private func startEyeRestOverlay(kind: EyeRestBreakKind, now: Date) {
@@ -582,25 +480,6 @@ final class HabitReminderScheduler: ObservableObject {
         onDismissEyeRestOverlay?()
         onScheduleChanged?()
     }
-
-    private func syncWaterCountForDay(now: Date) {
-        let key = Self.dayKeyFormatter.string(from: now)
-        if waterCountDayKey != key {
-            waterCountDayKey = key
-            waterCountTodayStorage = 0
-        }
-        if todayWaterCount != waterCountTodayStorage {
-            todayWaterCount = waterCountTodayStorage
-        }
-    }
-
-    private static let dayKeyFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.calendar = Calendar.current
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyy-MM-dd"
-        return formatter
-    }()
 
     static func formatCountdown(_ seconds: TimeInterval) -> String {
         let total = max(0, Int(ceil(seconds)))

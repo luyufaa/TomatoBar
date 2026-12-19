@@ -1,6 +1,12 @@
 import AppKit
 import SwiftUI
 
+private final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
+    override func acceptsFirstMouse(for _: NSEvent?) -> Bool {
+        true
+    }
+}
+
 private final class OverlayWindow: NSWindow {
     var onEscape: (() -> Void)?
 
@@ -26,6 +32,7 @@ final class OverlayWindowController {
     private var localKeyMonitor: Any?
     private var screenObserver: NSObjectProtocol?
     private weak var activeCoordinator: SessionCoordinator?
+    private var previouslyActiveApp: NSRunningApplication?
     private var presentationToken: Int = 0
     private var isVisible: Bool = false
 
@@ -34,7 +41,13 @@ final class OverlayWindowController {
         presentationToken += 1
         let token = presentationToken
 
-        tearDownWindows(animated: false, expectedToken: token)
+        if previouslyActiveApp == nil,
+           let frontmost = NSWorkspace.shared.frontmostApplication,
+           frontmost.bundleIdentifier != Bundle.main.bundleIdentifier {
+            previouslyActiveApp = frontmost
+        }
+
+        tearDownWindows(animated: false, expectedToken: token, restoreTarget: nil)
 
         let screens = NSScreen.screens
         guard !screens.isEmpty else { return }
@@ -56,6 +69,9 @@ final class OverlayWindowController {
         isVisible = true
         installMonitors()
 
+        if NSApp.isHidden {
+            NSApp.unhideWithoutActivation()
+        }
         NSApp.activate(ignoringOtherApps: true)
         for window in createdWindows {
             if window.screen == primaryScreen || createdWindows.count == 1 {
@@ -80,7 +96,12 @@ final class OverlayWindowController {
         let token = presentationToken
         isVisible = false
         removeMonitors()
-        tearDownWindows(animated: true, expectedToken: token)
+        let restoreTarget = takePreviouslyActiveApp()
+        for window in windows {
+            window.ignoresMouseEvents = true
+        }
+        restoreFocusImmediately(to: restoreTarget)
+        tearDownWindows(animated: true, expectedToken: token, restoreTarget: restoreTarget)
     }
 
     func dismissImmediately() {
@@ -88,7 +109,8 @@ final class OverlayWindowController {
         let token = presentationToken
         isVisible = false
         removeMonitors()
-        tearDownWindows(animated: false, expectedToken: token)
+        let restoreTarget = takePreviouslyActiveApp()
+        tearDownWindows(animated: false, expectedToken: token, restoreTarget: restoreTarget)
     }
 
     // MARK: - Window Construction & Teardown
@@ -127,17 +149,26 @@ final class OverlayWindowController {
             habitScheduler: coordinator.habitScheduler,
             isPrimaryScreen: isPrimary
         )
-        let hostingController = NSHostingController(rootView: rootView)
-        hostingController.view.frame = NSRect(origin: .zero, size: screen.frame.size)
-        hostingController.view.autoresizingMask = [.width, .height]
-        window.contentViewController = hostingController
+        let hostingView = FirstMouseHostingView(rootView: rootView)
+        hostingView.frame = NSRect(origin: .zero, size: screen.frame.size)
+        hostingView.autoresizingMask = [.width, .height]
+        window.contentView = hostingView
         return window
     }
 
-    private func tearDownWindows(animated: Bool, expectedToken: Int) {
+    private func tearDownWindows(
+        animated: Bool,
+        expectedToken: Int,
+        restoreTarget: NSRunningApplication?
+    ) {
         let windowsToClose = windows
         windows.removeAll()
-        guard !windowsToClose.isEmpty else { return }
+        guard !windowsToClose.isEmpty else {
+            if let restoreTarget {
+                ensureFocusRestoredAfterClose(to: restoreTarget)
+            }
+            return
+        }
 
         if animated {
             NSAnimationContext.runAnimationGroup({ context in
@@ -150,20 +181,77 @@ final class OverlayWindowController {
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     _ = expectedToken // Closure only closes captured windowsToClose
-                    self.finalizeClose(windowsToClose)
+                    self.finalizeClose(windowsToClose, restoreTarget: restoreTarget)
                 }
             })
         } else {
-            finalizeClose(windowsToClose)
+            finalizeClose(windowsToClose, restoreTarget: restoreTarget)
         }
     }
 
-    private func finalizeClose(_ windowsToClose: [OverlayWindow]) {
+    private func finalizeClose(
+        _ windowsToClose: [OverlayWindow],
+        restoreTarget: NSRunningApplication?
+    ) {
         for window in windowsToClose {
             window.onEscape = nil
             window.orderOut(nil)
+            window.contentView = nil
             window.contentViewController = nil
             window.close()
+        }
+        ensureFocusRestoredAfterClose(to: restoreTarget)
+    }
+
+    // MARK: - Focus Restoration
+
+    private func takePreviouslyActiveApp() -> NSRunningApplication? {
+        let app = previouslyActiveApp
+        previouslyActiveApp = nil
+        return app
+    }
+
+    private func restoreFocusImmediately(to targetApp: NSRunningApplication?) {
+        guard NSApp.isActive, !hasOtherVisibleWindows() else { return }
+        activateApp(targetApp)
+    }
+
+    private func ensureFocusRestoredAfterClose(to targetApp: NSRunningApplication?) {
+        guard !isVisible, NSApp.isActive, !hasOtherVisibleWindows() else { return }
+        activateApp(targetApp)
+
+        DispatchQueue.main.async { [weak self] in
+            guard let self, !self.isVisible, NSApp.isActive, !self.hasOtherVisibleWindows() else { return }
+            self.activateApp(targetApp)
+            if NSApp.isActive {
+                // Force WindowServer to return key focus to the previous window on this Space,
+                // then immediately unhide without activating so the menu bar popover stays responsive.
+                NSApp.hide(nil)
+                NSApp.unhideWithoutActivation()
+            }
+        }
+    }
+
+    private func activateApp(_ targetApp: NSRunningApplication?) {
+        guard let targetApp, !targetApp.isTerminated else { return }
+        if #available(macOS 14.0, *) {
+            NSApp.yieldActivation(to: targetApp)
+            targetApp.activate()
+        } else {
+            targetApp.activate(options: .activateIgnoringOtherApps)
+        }
+    }
+
+    private func hasOtherVisibleWindows() -> Bool {
+        let overlaySet = Set(windows.map { ObjectIdentifier($0) })
+        return NSApp.windows.contains { window in
+            guard !overlaySet.contains(ObjectIdentifier(window)) else { return false }
+            guard window.isVisible else { return false }
+            let className = NSStringFromClass(type(of: window))
+            if className.contains("StatusBar") || className.contains("Popover") {
+                return false
+            }
+            return true
         }
     }
 
@@ -399,30 +487,6 @@ struct EyeRestOverlayView: View {
                         }
                         .buttonStyle(.plain)
                     }
-                }
-
-                // Optional Hydration Banner when Water is also due
-                if habitScheduler.isWaterDue {
-                    HStack(spacing: 12) {
-                        Image(systemName: "drop.fill")
-                            .foregroundStyle(.cyan)
-                        Text("Hydration reminder is due")
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.88))
-                        Button("Log Drink") {
-                            habitScheduler.logWaterDrink()
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .tint(.cyan)
-                        .controlSize(.small)
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
-                    .background(Color.cyan.opacity(0.14), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .stroke(Color.cyan.opacity(0.35), lineWidth: 1)
-                    )
                 }
 
                 if !isPrimaryScreen {

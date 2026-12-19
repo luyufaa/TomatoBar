@@ -37,6 +37,7 @@ final class SessionCoordinator: ObservableObject {
     let player = TBPlayer()
     let notificationCenter = TBNotificationCenter()
     let habitScheduler = HabitReminderScheduler()
+    let fullScreenWhitelist = FullScreenWhitelistManager()
     let overlayController = OverlayWindowController()
     let focusShortcutBridge = FocusShortcutBridge()
     let emacsClockBridge = EmacsClockBridge()
@@ -99,7 +100,8 @@ final class SessionCoordinator: ObservableObject {
             isPopoverVisible = visible
         }
         if visible {
-            habitScheduler.syncDayRollover(now: Date())
+            fullScreenWhitelist.refreshRunningCandidateApps()
+            fullScreenWhitelist.refreshSuppressionState()
         }
     }
 
@@ -170,15 +172,17 @@ final class SessionCoordinator: ObservableObject {
         // Pomodoro break overrides any active eye-rest overlay and pauses eye-rest reminders.
         habitScheduler.handlePomodoroBreakStarted(now: now)
 
-        let body = isLongBreak
-            ? NSLocalizedString("TBTimer.onRestStart.long.body", comment: "Long break body")
-            : NSLocalizedString("TBTimer.onRestStart.short.body", comment: "Short break body")
+        if fullScreenWhitelist.suppressedFullScreenApp() == nil {
+            let body = isLongBreak
+                ? NSLocalizedString("TBTimer.onRestStart.long.body", comment: "Long break body")
+                : NSLocalizedString("TBTimer.onRestStart.short.body", comment: "Short break body")
 
-        notificationCenter.send(
-            title: NSLocalizedString("TBTimer.onRestStart.title", comment: "Time's up title"),
-            body: body,
-            category: .restStarted
-        )
+            notificationCenter.send(
+                title: NSLocalizedString("TBTimer.onRestStart.title", comment: "Time's up title"),
+                body: body,
+                category: .restStarted
+            )
+        }
 
         updateCountdownDisplay(now: now)
         publishStatusBar()
@@ -216,19 +220,24 @@ final class SessionCoordinator: ObservableObject {
     private func finishBreak(now: Date) {
         habitScheduler.handlePomodoroBreakEnded(now: now)
 
+        let allowNotification = fullScreenWhitelist.suppressedFullScreenApp() == nil
         if stopAfterBreak {
             transitionToIdle(event: .timerFinished, now: now)
-            notificationCenter.send(
-                title: NSLocalizedString("TBTimer.onRestFinish.title", comment: "Break is over title"),
-                body: NSLocalizedString("TBTimer.onRestFinish.body", comment: "Break is over body"),
-                category: .restFinished
-            )
+            if allowNotification {
+                notificationCenter.send(
+                    title: NSLocalizedString("TBTimer.onRestFinish.title", comment: "Break is over title"),
+                    body: NSLocalizedString("TBTimer.onRestFinish.body", comment: "Break is over body"),
+                    category: .restFinished
+                )
+            }
         } else {
-            notificationCenter.send(
-                title: NSLocalizedString("TBTimer.onRestFinish.title", comment: "Break is over title"),
-                body: NSLocalizedString("TBTimer.onRestFinish.body", comment: "Break is over body"),
-                category: .restFinished
-            )
+            if allowNotification {
+                notificationCenter.send(
+                    title: NSLocalizedString("TBTimer.onRestFinish.title", comment: "Break is over title"),
+                    body: NSLocalizedString("TBTimer.onRestFinish.body", comment: "Break is over body"),
+                    category: .restFinished
+                )
+            }
             transitionToFocus(event: .timerFinished, now: now)
         }
     }
@@ -265,7 +274,7 @@ final class SessionCoordinator: ObservableObject {
                 tolerance = min(0.1, interval * 0.1)
             }
         } else {
-            // Idle: sleep until the next scheduled eye-rest or water reminder (0 wakeups/sec).
+            // Idle: sleep until the next scheduled eye-rest reminder (0 wakeups/sec).
             guard let nextWake = habitScheduler.nextWakeDate(now: now, pomodoroPhase: phase) else {
                 return
             }
@@ -405,12 +414,8 @@ final class SessionCoordinator: ObservableObject {
             self?.player.playDing()
         }
 
-        habitScheduler.onWaterReminderDue = { [weak self] in
-            self?.notificationCenter.send(
-                title: "Hydration Check",
-                body: "Take a sip of water and log your drink when ready.",
-                category: .waterReminder
-            )
+        habitScheduler.suppressedFullScreenAppName = { [weak self] in
+            self?.fullScreenWhitelist.suppressedFullScreenApp()?.displayName
         }
 
         habitScheduler.onScheduleChanged = { [weak self] in
@@ -425,10 +430,6 @@ final class SessionCoordinator: ObservableObject {
                 if self.phase.isBreak {
                     self.skipBreak()
                 }
-            case .logWater:
-                self.habitScheduler.logWaterDrink()
-            case .snoozeWater:
-                self.habitScheduler.snoozeWater()
             }
         }
     }
@@ -479,8 +480,6 @@ final class SessionCoordinator: ObservableObject {
             default:
                 habitScheduler.triggerEyeRestNow()
             }
-        case "drink":
-            habitScheduler.logWaterDrink()
         case "stats":
             openStatsWindow()
         default:
