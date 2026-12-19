@@ -75,7 +75,11 @@ struct TBPopoverView: View {
     @ObservedObject var player: TBPlayer
 
     @State private var activeTab: PopoverTab = .timer
+    @State private var primaryHovered = false
     @Namespace private var tabAnimationNamespace
+
+    private let startLabel = NSLocalizedString("TBPopoverView.start.label", comment: "Start label")
+    private let stopLabel = NSLocalizedString("TBPopoverView.stop.label", comment: "Stop label")
 
     init(coordinator: SessionCoordinator) {
         self.coordinator = coordinator
@@ -93,12 +97,69 @@ struct TBPopoverView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            // Live Activity-inspired Hero Card inside the Menu Bar Dropdown
-            LiveTimerHeroCard(
-                coordinator: coordinator,
-                habitScheduler: habitScheduler,
-                statsStore: statsStore
-            )
+            // Compact Primary Action Row
+            HStack(spacing: 8) {
+                let accent = TBDesign.accent(for: coordinator.phase)
+                let showStop = coordinator.isRunning && primaryHovered
+
+                Button {
+                    if NSApp.keyWindow?.firstResponder is NSTextView {
+                        NSApp.keyWindow?.makeFirstResponder(nil)
+                        return
+                    }
+                    coordinator.startStop()
+                    if coordinator.isRunning {
+                        TBStatusItem.shared.closePopover(nil)
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: showStop ? "stop.fill" : (coordinator.isRunning ? TBDesign.icon(for: coordinator.phase) : "play.fill"))
+                            .font(.system(size: 11.5, weight: .bold))
+                        Text(primaryButtonTitle)
+                            .font(.system(size: 13, weight: .semibold, design: .rounded).monospacedDigit())
+                    }
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8.5)
+                    .background(
+                        showStop ? Color.red : accent,
+                        in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    )
+                }
+                .buttonStyle(.plain)
+                .onHover { over in
+                    primaryHovered = over
+                }
+                .keyboardShortcut(.defaultAction)
+
+                if coordinator.phase.isBreak {
+                    Button {
+                        coordinator.skipBreak()
+                        TBStatusItem.shared.closePopover(nil)
+                    } label: {
+                        Image(systemName: "forward.end.fill")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .frame(width: 34, height: 34)
+                            .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .help("Skip break and start focus")
+                }
+
+                Button {
+                    TBStatusItem.shared.closePopover(nil)
+                    coordinator.openStatsWindow()
+                } label: {
+                    Image(systemName: "chart.bar.fill")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 34, height: 34)
+                        .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .help("Open Focus Statistics")
+            }
 
             // Secondary Habit Status Pill
             SecondaryHabitStatusBar(
@@ -188,295 +249,15 @@ struct TBPopoverView: View {
             .padding(.top, 2)
         }
         .padding(14)
-        .frame(width: 356)
-    }
-}
-
-// MARK: - Live Activity-Style Hero Card (In Menu Bar Popover)
-
-private struct LiveTimerHeroCard: View {
-    @ObservedObject var coordinator: SessionCoordinator
-    @ObservedObject var habitScheduler: HabitReminderScheduler
-    @ObservedObject var statsStore: SessionStatsStore
-
-    private var accent: Color {
-        TBDesign.accent(for: coordinator.phase)
+        .frame(width: 348)
     }
 
-    private var iconName: String {
-        TBDesign.icon(for: coordinator.phase)
-    }
-
-    private var progress: Double {
-        guard coordinator.phase.isActive, coordinator.plannedDurationSeconds > 0 else { return 0 }
-        let elapsed = max(0, TimeInterval(coordinator.plannedDurationSeconds) - coordinator.remainingSeconds)
-        return min(1, max(0, elapsed / TimeInterval(coordinator.plannedDurationSeconds)))
-    }
-
-    private var setTotal: Int {
-        max(1, coordinator.workIntervalsInSet)
-    }
-
-    private var currentSetIndex: Int {
-        if coordinator.phase == .focus {
-            return min(coordinator.consecutiveWorkIntervals + 1, setTotal)
+    private var primaryButtonTitle: String {
+        guard coordinator.isRunning else { return startLabel }
+        if primaryHovered {
+            return stopLabel
         }
-        return min(coordinator.consecutiveWorkIntervals, setTotal)
-    }
-
-    private var displayCountdown: String {
-        if coordinator.phase.isActive {
-            return coordinator.timeLeftString.isEmpty ? "00:00" : coordinator.timeLeftString
-        }
-        return TomatoBarWidgetSnapshot.formatCountdown(TimeInterval(max(1, coordinator.workIntervalLength) * 60))
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            // Top Row: Progress Ring + Phase/Stats + Large Countdown
-            HStack(spacing: 12) {
-                ZStack {
-                    Circle()
-                        .stroke(Color.white.opacity(0.13), lineWidth: 4.5)
-                        .frame(width: 48, height: 48)
-
-                    if coordinator.phase.isActive {
-                        Circle()
-                            .trim(from: 0, to: CGFloat(max(0.02, 1.0 - progress)))
-                            .stroke(
-                                accent,
-                                style: StrokeStyle(lineWidth: 4.5, lineCap: .round)
-                            )
-                            .rotationEffect(.degrees(-90))
-                            .frame(width: 48, height: 48)
-                            .animation(.easeInOut(duration: 0.35), value: progress)
-                    }
-
-                    Image(systemName: iconName)
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(coordinator.phase.isActive ? accent : Color.white.opacity(0.85))
-                }
-
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 6) {
-                        Text(coordinator.phase.isActive ? coordinator.phase.displayName : "Ready to Focus")
-                            .font(.system(size: 14, weight: .semibold, design: .rounded))
-                            .foregroundStyle(.white)
-                            .lineLimit(1)
-
-                        if coordinator.phase.isActive {
-                            Text("\(currentSetIndex)/\(setTotal)")
-                                .font(.system(size: 10, weight: .bold, design: .rounded).monospacedDigit())
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(accent.opacity(0.24), in: Capsule())
-                                .foregroundStyle(accent)
-                        }
-                    }
-
-                    HStack(spacing: 6) {
-                        // Set progress dots
-                        HStack(spacing: 3.5) {
-                            ForEach(0 ..< min(setTotal, 6), id: \.self) { index in
-                                Circle()
-                                    .fill(dotColor(for: index))
-                                    .frame(width: 5, height: 5)
-                            }
-                        }
-
-                        Text("·")
-                            .foregroundStyle(.white.opacity(0.32))
-
-                        Text("Today \(SessionStatsStore.formatFocusDuration(statsStore.todaySummary.totalSeconds))")
-                            .font(.system(size: 10.5, weight: .medium).monospacedDigit())
-                            .foregroundStyle(.white.opacity(0.68))
-
-                        if statsStore.currentStreakDays > 0 {
-                            HStack(spacing: 2) {
-                                Image(systemName: "flame.fill")
-                                    .font(.system(size: 9))
-                                    .foregroundStyle(.orange)
-                                Text("\(statsStore.currentStreakDays)d")
-                                    .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
-                                    .foregroundStyle(.orange.opacity(0.95))
-                            }
-                        }
-                    }
-                }
-
-                Spacer(minLength: 4)
-
-                Text(displayCountdown)
-                    .font(.system(size: 27, weight: .semibold, design: .rounded).monospacedDigit())
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-            }
-
-            // Smooth Linear Progress Bar
-            GeometryReader { geo in
-                ZStack(alignment: .leading) {
-                    Capsule()
-                        .fill(Color.white.opacity(0.11))
-
-                    Capsule()
-                        .fill(
-                            LinearGradient(
-                                colors: [accent, accent.opacity(0.68)],
-                                startPoint: .leading,
-                                endPoint: .trailing
-                            )
-                        )
-                        .frame(
-                            width: coordinator.phase.isActive
-                                ? max(6, geo.size.width * CGFloat(1.0 - progress))
-                                : 0
-                        )
-                        .animation(.easeInOut(duration: 0.35), value: progress)
-                }
-            }
-            .frame(height: 5)
-
-            // Action Controls Row
-            HStack(spacing: 8) {
-                Button {
-                    coordinator.startStop()
-                    if coordinator.isRunning {
-                        TBStatusItem.shared.closePopover(nil)
-                    }
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: coordinator.isRunning ? "stop.fill" : "play.fill")
-                            .font(.system(size: 11, weight: .bold))
-                        Text(
-                            coordinator.isRunning
-                                ? NSLocalizedString("TBPopoverView.stop.label", comment: "Stop label")
-                                : NSLocalizedString("TBPopoverView.start.label", comment: "Start label")
-                        )
-                        .font(.system(size: 12.5, weight: .semibold, design: .rounded))
-                    }
-                    .foregroundStyle(.white)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 8)
-                    .background(
-                        coordinator.isRunning
-                            ? Color.red.opacity(0.32)
-                            : accent,
-                        in: Capsule()
-                    )
-                    .overlay(
-                        Capsule()
-                            .strokeBorder(
-                                coordinator.isRunning ? Color.red.opacity(0.55) : Color.white.opacity(0.18),
-                                lineWidth: 1
-                            )
-                    )
-                }
-                .buttonStyle(.plain)
-                .keyboardShortcut(.defaultAction)
-
-                if coordinator.phase.isBreak {
-                    Button {
-                        coordinator.skipBreak()
-                        TBStatusItem.shared.closePopover(nil)
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "forward.end.fill")
-                                .font(.system(size: 10.5, weight: .semibold))
-                            Text("Skip")
-                                .font(.system(size: 12, weight: .semibold, design: .rounded))
-                        }
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .background(Color.white.opacity(0.14), in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .help("Skip break and start focus")
-                } else if habitScheduler.eyeRestEnabled {
-                    Button {
-                        TBStatusItem.shared.closePopover(nil)
-                        habitScheduler.triggerEyeRestNow()
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "eye")
-                                .font(.system(size: 11, weight: .semibold))
-                            Text("Eye")
-                                .font(.system(size: 12, weight: .semibold, design: .rounded))
-                        }
-                        .foregroundStyle(.white.opacity(0.92))
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 8)
-                        .background(Color.white.opacity(0.12), in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(habitScheduler.isEyeRestOverlayActive)
-                    .help("Start \(habitScheduler.nextEyeRestBreakKind.displayName.lowercased()) now")
-                }
-
-                Button {
-                    TBStatusItem.shared.closePopover(nil)
-                    coordinator.openStatsWindow()
-                } label: {
-                    Image(systemName: "chart.bar.fill")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.86))
-                        .frame(width: 32, height: 32)
-                        .background(Color.white.opacity(0.11), in: Circle())
-                }
-                .buttonStyle(.plain)
-                .help("Open Focus Statistics")
-            }
-        }
-        .padding(14)
-        .background(
-            ZStack {
-                LinearGradient(
-                    colors: [
-                        Color(red: 0.11, green: 0.11, blue: 0.14),
-                        Color(red: 0.07, green: 0.07, blue: 0.09),
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
-
-                RadialGradient(
-                    colors: [
-                        accent.opacity(coordinator.phase.isActive ? 0.28 : 0.14),
-                        .clear,
-                    ],
-                    center: .topLeading,
-                    startRadius: 6,
-                    endRadius: 210
-                )
-            }
-            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(
-                    LinearGradient(
-                        colors: [
-                            accent.opacity(coordinator.phase.isActive ? 0.55 : 0.22),
-                            Color.white.opacity(0.12),
-                        ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ),
-                    lineWidth: 1
-                )
-        )
-        .shadow(color: .black.opacity(0.16), radius: 8, x: 0, y: 3)
-    }
-
-    private func dotColor(for index: Int) -> Color {
-        if index < coordinator.consecutiveWorkIntervals {
-            return accent
-        }
-        if coordinator.phase == .focus && index == coordinator.consecutiveWorkIntervals {
-            return accent.opacity(0.55)
-        }
-        return Color.white.opacity(0.22)
+        return "\(coordinator.phase.displayName) · \(coordinator.timeLeftString)"
     }
 }
 
@@ -653,14 +434,20 @@ private struct ModernSettingsCard<Content: View>: View {
     }
 }
 
-private struct ModernStepperRow: View {
+private struct ModernEditableStepperRow: View {
     let title: String
-    let valueText: String
+    let value: Int
+    let range: ClosedRange<Int>
+    var step: Int = 1
+    var unitSuffix: String?
     let accent: Color
-    let canDecrement: Bool
-    let canIncrement: Bool
-    let onDecrement: () -> Void
-    let onIncrement: () -> Void
+    let onChange: (Int) -> Void
+
+    @State private var draftText: String = ""
+    @FocusState private var isFocused: Bool
+
+    private var canDecrement: Bool { value > range.lowerBound }
+    private var canIncrement: Bool { value < range.upperBound }
 
     var body: some View {
         HStack(spacing: 8) {
@@ -672,7 +459,11 @@ private struct ModernStepperRow: View {
             Spacer(minLength: 4)
 
             HStack(spacing: 4) {
-                Button(action: onDecrement) {
+                Button {
+                    let next = max(range.lowerBound, value - step)
+                    draftText = "\(next)"
+                    onChange(next)
+                } label: {
                     Image(systemName: "minus")
                         .font(.system(size: 9.5, weight: .bold))
                         .frame(width: 22, height: 22)
@@ -682,15 +473,47 @@ private struct ModernStepperRow: View {
                 .buttonStyle(.plain)
                 .disabled(!canDecrement)
 
-                Text(valueText)
-                    .font(.system(size: 11.5, weight: .semibold, design: .rounded).monospacedDigit())
-                    .foregroundStyle(accent)
-                    .frame(minWidth: 44)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 3)
-                    .background(accent.opacity(0.11), in: Capsule())
+                HStack(spacing: 2) {
+                    TextField("", text: $draftText)
+                        .textFieldStyle(.plain)
+                        .focused($isFocused)
+                        .multilineTextAlignment(.center)
+                        .font(.system(size: 11.5, weight: .semibold, design: .rounded).monospacedDigit())
+                        .foregroundStyle(accent)
+                        .frame(width: unitSuffix == nil ? 34 : 28)
+                        .onChange(of: draftText) { newValue in
+                            let digitsOnly = newValue.filter(\.isNumber)
+                            if digitsOnly != newValue {
+                                draftText = digitsOnly
+                            }
+                            if let parsed = Int(digitsOnly), range.contains(parsed), parsed != value {
+                                onChange(parsed)
+                            }
+                        }
+                        .onSubmit {
+                            commitDraft()
+                            isFocused = false
+                        }
 
-                Button(action: onIncrement) {
+                    if let unitSuffix {
+                        Text(unitSuffix)
+                            .font(.system(size: 10.5, weight: .medium, design: .rounded))
+                            .foregroundStyle(accent.opacity(0.8))
+                    }
+                }
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(accent.opacity(isFocused ? 0.16 : 0.11), in: Capsule())
+                .overlay(
+                    Capsule()
+                        .strokeBorder(isFocused ? accent.opacity(0.75) : Color.clear, lineWidth: 1)
+                )
+
+                Button {
+                    let next = min(range.upperBound, value + step)
+                    draftText = "\(next)"
+                    onChange(next)
+                } label: {
                     Image(systemName: "plus")
                         .font(.system(size: 9.5, weight: .bold))
                         .frame(width: 22, height: 22)
@@ -700,6 +523,31 @@ private struct ModernStepperRow: View {
                 .buttonStyle(.plain)
                 .disabled(!canIncrement)
             }
+        }
+        .onAppear {
+            draftText = "\(value)"
+        }
+        .onChange(of: value) { newValue in
+            if !isFocused {
+                draftText = "\(newValue)"
+            }
+        }
+        .onChange(of: isFocused) { focused in
+            if !focused {
+                commitDraft()
+            }
+        }
+    }
+
+    private func commitDraft() {
+        guard let parsed = Int(draftText) else {
+            draftText = "\(value)"
+            return
+        }
+        let clamped = min(range.upperBound, max(range.lowerBound, parsed))
+        draftText = "\(clamped)"
+        if clamped != value {
+            onChange(clamped)
         }
     }
 }
@@ -735,80 +583,59 @@ private struct PresetChipButton: View {
 private struct TimerAndSoundsTab: View {
     @ObservedObject var coordinator: SessionCoordinator
     @ObservedObject var player: TBPlayer
-    private let minStr = NSLocalizedString("IntervalsView.min", comment: "min")
 
     var body: some View {
         ModernSettingsCard("Intervals", systemImage: "clock.fill", iconColor: TBDesign.focusAccent) {
             VStack(spacing: 8) {
-                ModernStepperRow(
+                ModernEditableStepperRow(
                     title: NSLocalizedString("IntervalsView.workIntervalLength.label", comment: "Work interval"),
-                    valueText: String.localizedStringWithFormat(minStr, coordinator.workIntervalLength),
-                    accent: TBDesign.focusAccent,
-                    canDecrement: coordinator.workIntervalLength > 1,
-                    canIncrement: coordinator.workIntervalLength < 90,
-                    onDecrement: {
-                        coordinator.workIntervalLength = max(1, coordinator.workIntervalLength - 1)
-                        coordinator.syncWidgets(reloadTimelines: true)
-                    },
-                    onIncrement: {
-                        coordinator.workIntervalLength = min(90, coordinator.workIntervalLength + 1)
-                        coordinator.syncWidgets(reloadTimelines: true)
-                    }
-                )
+                    value: coordinator.workIntervalLength,
+                    range: 1 ... 90,
+                    unitSuffix: "min",
+                    accent: TBDesign.focusAccent
+                ) { newValue in
+                    coordinator.workIntervalLength = newValue
+                    coordinator.syncWidgets(reloadTimelines: true)
+                }
 
                 Divider().opacity(0.4)
 
-                ModernStepperRow(
+                ModernEditableStepperRow(
                     title: NSLocalizedString("IntervalsView.shortRestIntervalLength.label", comment: "Short rest"),
-                    valueText: String.localizedStringWithFormat(minStr, coordinator.shortRestIntervalLength),
-                    accent: TBDesign.shortBreakAccent,
-                    canDecrement: coordinator.shortRestIntervalLength > 1,
-                    canIncrement: coordinator.shortRestIntervalLength < 60,
-                    onDecrement: {
-                        coordinator.shortRestIntervalLength = max(1, coordinator.shortRestIntervalLength - 1)
-                        coordinator.syncWidgets(reloadTimelines: true)
-                    },
-                    onIncrement: {
-                        coordinator.shortRestIntervalLength = min(60, coordinator.shortRestIntervalLength + 1)
-                        coordinator.syncWidgets(reloadTimelines: true)
-                    }
-                )
+                    value: coordinator.shortRestIntervalLength,
+                    range: 1 ... 60,
+                    unitSuffix: "min",
+                    accent: TBDesign.shortBreakAccent
+                ) { newValue in
+                    coordinator.shortRestIntervalLength = newValue
+                    coordinator.syncWidgets(reloadTimelines: true)
+                }
 
                 Divider().opacity(0.4)
 
-                ModernStepperRow(
+                ModernEditableStepperRow(
                     title: NSLocalizedString("IntervalsView.longRestIntervalLength.label", comment: "Long rest"),
-                    valueText: String.localizedStringWithFormat(minStr, coordinator.longRestIntervalLength),
-                    accent: TBDesign.longBreakAccent,
-                    canDecrement: coordinator.longRestIntervalLength > 1,
-                    canIncrement: coordinator.longRestIntervalLength < 60,
-                    onDecrement: {
-                        coordinator.longRestIntervalLength = max(1, coordinator.longRestIntervalLength - 1)
-                        coordinator.syncWidgets(reloadTimelines: true)
-                    },
-                    onIncrement: {
-                        coordinator.longRestIntervalLength = min(60, coordinator.longRestIntervalLength + 1)
-                        coordinator.syncWidgets(reloadTimelines: true)
-                    }
-                )
+                    value: coordinator.longRestIntervalLength,
+                    range: 1 ... 60,
+                    unitSuffix: "min",
+                    accent: TBDesign.longBreakAccent
+                ) { newValue in
+                    coordinator.longRestIntervalLength = newValue
+                    coordinator.syncWidgets(reloadTimelines: true)
+                }
 
                 Divider().opacity(0.4)
 
-                ModernStepperRow(
+                ModernEditableStepperRow(
                     title: NSLocalizedString("IntervalsView.workIntervalsInSet.label", comment: "Intervals in set"),
-                    valueText: "\(coordinator.workIntervalsInSet)",
-                    accent: .orange,
-                    canDecrement: coordinator.workIntervalsInSet > 1,
-                    canIncrement: coordinator.workIntervalsInSet < 10,
-                    onDecrement: {
-                        coordinator.workIntervalsInSet = max(1, coordinator.workIntervalsInSet - 1)
-                        coordinator.syncWidgets(reloadTimelines: true)
-                    },
-                    onIncrement: {
-                        coordinator.workIntervalsInSet = min(10, coordinator.workIntervalsInSet + 1)
-                        coordinator.syncWidgets(reloadTimelines: true)
-                    }
-                )
+                    value: coordinator.workIntervalsInSet,
+                    range: 1 ... 10,
+                    unitSuffix: nil,
+                    accent: .orange
+                ) { newValue in
+                    coordinator.workIntervalsInSet = newValue
+                    coordinator.syncWidgets(reloadTimelines: true)
+                }
             }
         }
 
@@ -895,33 +722,28 @@ private struct HabitsTab: View {
                 if habitScheduler.eyeRestEnabled {
                     Divider().opacity(0.4)
 
-                    ModernStepperRow(
+                    ModernEditableStepperRow(
                         title: "Reminder Interval",
-                        valueText: "\(habitScheduler.eyeRestIntervalMinutes) min",
-                        accent: .teal,
-                        canDecrement: habitScheduler.eyeRestIntervalMinutes > 5,
-                        canIncrement: habitScheduler.eyeRestIntervalMinutes < 120,
-                        onDecrement: {
-                            habitScheduler.updateEyeRestInterval(minutes: max(5, habitScheduler.eyeRestIntervalMinutes - 5))
-                        },
-                        onIncrement: {
-                            habitScheduler.updateEyeRestInterval(minutes: min(120, habitScheduler.eyeRestIntervalMinutes + 5))
-                        }
-                    )
+                        value: habitScheduler.eyeRestIntervalMinutes,
+                        range: 1 ... 180,
+                        step: 5,
+                        unitSuffix: "min",
+                        accent: .teal
+                    ) { newValue in
+                        habitScheduler.updateEyeRestInterval(minutes: newValue)
+                    }
 
                     // Short Break Row
                     VStack(alignment: .leading, spacing: 5) {
-                        HStack {
-                            Text("Short Break")
-                                .font(.system(size: 11.5, weight: .medium))
-                            Spacer()
-                            Text("\(habitScheduler.eyeRestDurationSeconds)s")
-                                .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                                .foregroundStyle(.teal)
-                            Button("-10s") { habitScheduler.adjustDefaultEyeRestDuration(by: -10) }
-                                .controlSize(.mini)
-                            Button("+10s") { habitScheduler.adjustDefaultEyeRestDuration(by: 10) }
-                                .controlSize(.mini)
+                        ModernEditableStepperRow(
+                            title: "Short Break",
+                            value: habitScheduler.eyeRestDurationSeconds,
+                            range: HabitReminderScheduler.eyeRestDurationBounds,
+                            step: 10,
+                            unitSuffix: "s",
+                            accent: .teal
+                        ) { newValue in
+                            habitScheduler.setDefaultEyeRestDuration(newValue)
                         }
 
                         HStack(spacing: 5) {
@@ -950,19 +772,15 @@ private struct HabitsTab: View {
 
                     // Long Break Row
                     VStack(alignment: .leading, spacing: 5) {
-                        ModernStepperRow(
+                        ModernEditableStepperRow(
                             title: "Long Break",
-                            valueText: "\(habitScheduler.eyeRestLongBreakDurationMinutes) min",
-                            accent: .indigo,
-                            canDecrement: habitScheduler.eyeRestLongBreakDurationMinutes > HabitReminderScheduler.eyeRestLongBreakDurationBoundsMinutes.lowerBound,
-                            canIncrement: habitScheduler.eyeRestLongBreakDurationMinutes < HabitReminderScheduler.eyeRestLongBreakDurationBoundsMinutes.upperBound,
-                            onDecrement: {
-                                habitScheduler.setDefaultEyeRestLongBreakDuration(minutes: habitScheduler.eyeRestLongBreakDurationMinutes - 1)
-                            },
-                            onIncrement: {
-                                habitScheduler.setDefaultEyeRestLongBreakDuration(minutes: habitScheduler.eyeRestLongBreakDurationMinutes + 1)
-                            }
-                        )
+                            value: habitScheduler.eyeRestLongBreakDurationMinutes,
+                            range: HabitReminderScheduler.eyeRestLongBreakDurationBoundsMinutes,
+                            unitSuffix: "min",
+                            accent: .indigo
+                        ) { newValue in
+                            habitScheduler.setDefaultEyeRestLongBreakDuration(minutes: newValue)
+                        }
 
                         HStack(spacing: 5) {
                             ForEach(HabitReminderScheduler.eyeRestLongBreakDurationPresetsMinutes, id: \.self) { preset in
@@ -988,19 +806,15 @@ private struct HabitsTab: View {
 
                     Divider().opacity(0.4)
 
-                    ModernStepperRow(
+                    ModernEditableStepperRow(
                         title: "Intervals in Set",
-                        valueText: "\(habitScheduler.eyeRestIntervalsInSet)",
-                        accent: .indigo,
-                        canDecrement: habitScheduler.eyeRestIntervalsInSet > HabitReminderScheduler.eyeRestIntervalsInSetBounds.lowerBound,
-                        canIncrement: habitScheduler.eyeRestIntervalsInSet < HabitReminderScheduler.eyeRestIntervalsInSetBounds.upperBound,
-                        onDecrement: {
-                            habitScheduler.updateEyeRestIntervalsInSet(habitScheduler.eyeRestIntervalsInSet - 1)
-                        },
-                        onIncrement: {
-                            habitScheduler.updateEyeRestIntervalsInSet(habitScheduler.eyeRestIntervalsInSet + 1)
-                        }
-                    )
+                        value: habitScheduler.eyeRestIntervalsInSet,
+                        range: HabitReminderScheduler.eyeRestIntervalsInSetBounds,
+                        unitSuffix: nil,
+                        accent: .indigo
+                    ) { newValue in
+                        habitScheduler.updateEyeRestIntervalsInSet(newValue)
+                    }
 
                     HStack {
                         Text("Next: \(habitScheduler.nextEyeRestBreakKind.shortLabel) (\(habitScheduler.eyeRestCycleIndex)/\(max(1, habitScheduler.eyeRestIntervalsInSet)))")
